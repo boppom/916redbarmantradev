@@ -142,6 +142,7 @@ export interface StrategyParams {
   maxRiskPts: number;
   enable2xFlip: boolean;
   enableLastLotTsl?: boolean;
+  maxTradesPerDay?: number; // 0 = unlimited, default 2
   customCeStrike?: number | null;
   customPeStrike?: number | null;
 }
@@ -533,6 +534,8 @@ export function runSimulationUpToStep(
   const closedTrades: ClosedTrade[] = [];
   const alerts: StrategyAlert[] = [];
   let tradeCounter = 0;
+  const maxTrades = typeof params.maxTradesPerDay === 'number' ? params.maxTradesPerDay : 2;
+  const canOpenNewTrade = () => maxTrades === 0 || tradeCounter < maxTrades;
 
   const getLiveChainQuote = (strike: number, side: 'CE' | 'PE'): number | null => {
     if (!liveRows) return null;
@@ -956,18 +959,20 @@ export function runSimulationUpToStep(
         activePos = null;
       }
 
-      const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
-      ceArmed = false;
-      activePos = openPosition(
-        'CE',
-        selectedStrikes.ceSymbol,
-        bar,
-        `Spot swept below ${redBar1m.low.toFixed(2)} then closed at ${bar.close.toFixed(2)} > Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
-        'LIQUIDITY SWEEP REVERSAL ALERT (CE FLIP)',
-        'SWEEP',
-        flipLots,
-        isLatestLiveBar
-      );
+      if (canOpenNewTrade()) {
+        const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+        ceArmed = false;
+        activePos = openPosition(
+          'CE',
+          selectedStrikes.ceSymbol,
+          bar,
+          `Spot swept below ${redBar1m.low.toFixed(2)} then closed at ${bar.close.toFixed(2)} > Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+          'LIQUIDITY SWEEP REVERSAL ALERT (CE FLIP)',
+          'SWEEP',
+          flipLots,
+          isLatestLiveBar
+        );
+      }
       continue;
     }
 
@@ -987,18 +992,20 @@ export function runSimulationUpToStep(
         activePos = null;
       }
 
-      const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
-      peArmed = false;
-      activePos = openPosition(
-        'PE',
-        selectedStrikes.peSymbol,
-        bar,
-        `Spot swept above ${redBar1m.high.toFixed(2)} then closed at ${bar.close.toFixed(2)} < Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
-        'LIQUIDITY SWEEP REVERSAL ALERT (PE FLIP)',
-        'SWEEP',
-        flipLots,
-        isLatestLiveBar
-      );
+      if (canOpenNewTrade()) {
+        const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+        peArmed = false;
+        activePos = openPosition(
+          'PE',
+          selectedStrikes.peSymbol,
+          bar,
+          `Spot swept above ${redBar1m.high.toFixed(2)} then closed at ${bar.close.toFixed(2)} < Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+          'LIQUIDITY SWEEP REVERSAL ALERT (PE FLIP)',
+          'SWEEP',
+          flipLots,
+          isLatestLiveBar
+        );
+      }
       continue;
     }
 
@@ -1011,7 +1018,7 @@ export function runSimulationUpToStep(
     }
 
     // Rule 4: Standard Closed-Candle Entry Signals (require fresh break & never on the exit candle)
-    if (!activePos && !closedThisBar) {
+    if (!activePos && !closedThisBar && canOpenNewTrade()) {
       if (peArmed && bar.close < redBar1m.low) {
         peArmed = false;
         activePos = openPosition(

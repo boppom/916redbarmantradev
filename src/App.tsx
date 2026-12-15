@@ -103,6 +103,7 @@ export default function App() {
     maxRiskPts: 15,
     enable2xFlip: false,
     enableLastLotTsl: true,
+    maxTradesPerDay: 2,
     customCeStrike: null,
     customPeStrike: null,
   });
@@ -118,11 +119,32 @@ export default function App() {
     }
   });
 
+  const getTradeLegKey = (t: ClosedTrade) =>
+    `${t.entryTime}-${t.side}-${t.exitReason.includes('Target 1') ? 'T1' : 'FINAL'}`;
+
+  const dedupeFrozenTrades = (list: ClosedTrade[]): ClosedTrade[] => {
+    const seen = new Set<string>();
+    const out: ClosedTrade[] = [];
+    for (const t of list) {
+      const key = getTradeLegKey(t);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(t);
+    }
+    return out;
+  };
+
   const [frozenLiveTradesByDate, setFrozenLiveTradesByDate] = useState<Record<string, ClosedTrade[]>>(() => {
     if (typeof window === 'undefined') return {};
     try {
-      const raw = window.localStorage.getItem('nifty916-frozen-trades-v1');
-      return raw ? (JSON.parse(raw) as Record<string, ClosedTrade[]>) : {};
+      const raw = window.localStorage.getItem('nifty916-frozen-trades-v2');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, ClosedTrade[]>;
+      const cleaned: Record<string, ClosedTrade[]> = {};
+      for (const [date, list] of Object.entries(parsed)) {
+        if (Array.isArray(list)) cleaned[date] = dedupeFrozenTrades(list);
+      }
+      return cleaned;
     } catch {
       return {};
     }
@@ -269,17 +291,20 @@ export default function App() {
     const dateKey = liveFeed.todayDateIst;
     setFrozenLiveTradesByDate((prev) => {
       const existing = prev[dateKey] ?? [];
-      const existingKeys = new Set(
-        existing.map((t) => `${t.tradeId}-${t.entryTime}-${t.exitTime}-${t.symbol}-${t.exitReason}`)
-      );
-      const newlyClosed = snapshot.closedTrades.filter(
-        (t) => !existingKeys.has(`${t.tradeId}-${t.entryTime}-${t.exitTime}-${t.symbol}-${t.exitReason}`)
-      );
+      const existingKeys = new Set(existing.map(getTradeLegKey));
+      const newlyClosed: ClosedTrade[] = [];
+      for (const t of snapshot.closedTrades) {
+        const key = getTradeLegKey(t);
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          newlyClosed.push(t);
+        }
+      }
       if (newlyClosed.length === 0) return prev;
       const merged = [...existing, ...newlyClosed];
       const next = { ...prev, [dateKey]: merged };
       try {
-        window.localStorage.setItem('nifty916-frozen-trades-v1', JSON.stringify(next));
+        window.localStorage.setItem('nifty916-frozen-trades-v2', JSON.stringify(next));
       } catch {
         // ignore storage quota errors
       }
@@ -436,6 +461,21 @@ export default function App() {
     setCustomCsvName(null);
     setCsvError(null);
     setStepIndex(TOTAL_SESSION_BARS);
+  };
+
+  const handleResetLiveJournal = () => {
+    if (!liveFeed) return;
+    const dateKey = liveFeed.todayDateIst;
+    setFrozenLiveTradesByDate((prev) => {
+      const next = { ...prev };
+      delete next[dateKey];
+      try {
+        window.localStorage.setItem('nifty916-frozen-trades-v2', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
   };
 
   const displayedClosedTrades =
@@ -991,6 +1031,25 @@ export default function App() {
                 />
               </label>
 
+              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                <span>Max Trades</span>
+                <select
+                  value={params.maxTradesPerDay ?? 2}
+                  onChange={(e) => {
+                    const nextMax = Number(e.target.value);
+                    setParams((p) => ({ ...p, maxTradesPerDay: nextMax }));
+                    if (isUsingLiveBars) handleResetLiveJournal();
+                  }}
+                  aria-label="Maximum trades per day"
+                  className="px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-xs focus:outline-none focus:border-amber-500"
+                >
+                  <option value={1}>1 / day</option>
+                  <option value={2}>2 / day</option>
+                  <option value={3}>3 / day</option>
+                  <option value={0}>Unlimited</option>
+                </select>
+              </label>
+
               <button
                 type="button"
                 onClick={() => setParams((p) => ({ ...p, enable2xFlip: !p.enable2xFlip }))}
@@ -1434,6 +1493,7 @@ export default function App() {
               totalRealizedPnl={displayedRealizedPnl}
               lotSize={params.lotSize}
               isLiveMode={isUsingLiveBars}
+              onResetLiveJournal={isUsingLiveBars ? handleResetLiveJournal : undefined}
             />
           </div>
         )}
@@ -1463,6 +1523,7 @@ export default function App() {
             totalRealizedPnl={displayedRealizedPnl}
             lotSize={params.lotSize}
             isLiveMode={isUsingLiveBars}
+            onResetLiveJournal={isUsingLiveBars ? handleResetLiveJournal : undefined}
           />
         )}
 
