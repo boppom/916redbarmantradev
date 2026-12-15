@@ -1,0 +1,5 @@
+server.ts
+bun.lock
+trial_trades.csv
+.env*
+!.env.example
