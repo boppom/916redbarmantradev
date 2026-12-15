@@ -1,0 +1,7 @@
+pandas>=2.2.0
+numpy>=1.26.0
+requests>=2.31.0
+# Optional for historical Trial CSV/Yahoo Finance fetching:
+yfinance>=0.2.40
+# Required only when switching MODE = "FYERS":
+fyers-apiv3>=3.1.2

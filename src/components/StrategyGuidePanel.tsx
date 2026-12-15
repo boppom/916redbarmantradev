@@ -1,0 +1,298 @@
+import React, { useState } from 'react';
+import { StrategyParams } from '../engine/scannerEngine';
+
+interface StrategyGuidePanelProps {
+  params: StrategyParams;
+}
+
+export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({ params }) => {
+  const [plannedPremium, setPlannedPremium] = useState<number>(40);
+
+  const totalQty = params.lots * params.lotSize;
+  const capitalRequired = plannedPremium * totalQty;
+  const riskPerLotInr = params.maxRiskPts * params.lotSize;
+  const totalRiskInr = params.maxRiskPts * totalQty;
+  const t1Pts = params.maxRiskPts * 2;
+  const t2Pts = params.maxRiskPts * 3;
+  const t1Lots = params.lots > 1 ? Math.max(1, params.lots - 1) : params.lots;
+  const t2Lots = params.lots - t1Lots;
+  const t1ProfitInr = t1Pts * t1Lots * params.lotSize;
+  const t2ProfitInr = t2Pts * t2Lots * params.lotSize;
+  const totalTargetInr = t1ProfitInr + t2ProfitInr;
+
+  const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+  const flipCapitalInr = plannedPremium * flipLots * params.lotSize;
+  const slPrice = Math.max(1, plannedPremium - params.maxRiskPts);
+
+  return (
+    <div className="space-y-6">
+      {/* Live Capital & SL Planner for Lot Size 65 */}
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800/80">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
+              Capital &amp; Risk-Reward Planner (Lot Size: {params.lotSize})
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+              Plan exact option buying capital, max stop-loss risk, and 1:2 / 1:3 target payouts using your active toolbar settings.
+            </p>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <span>Planned Option Entry (₹)</span>
+            <input
+              type="number"
+              min={20}
+              max={100}
+              value={plannedPremium}
+              onChange={(e) => setPlannedPremium(Math.max(1, Number(e.target.value) || 40))}
+              className="w-20 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 pt-4 font-mono tabular-nums">
+          <div>
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Entry Capital ({params.lots} lots = {totalQty} qty)</span>
+            <p className="text-xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+              ₹{capitalRequired.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs font-sans text-slate-500 mt-1">
+              ₹{(plannedPremium * params.lotSize).toLocaleString('en-IN')} per lot ({params.lotSize} qty)
+            </p>
+          </div>
+
+          <div>
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Max Stop-Loss Risk ({params.maxRiskPts} pts)</span>
+            <p className="text-xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+              -₹{totalRiskInr.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs font-sans text-slate-500 mt-1">
+              Option SL at ₹{slPrice.toFixed(2)} (-₹{riskPerLotInr.toLocaleString('en-IN')} / lot)
+            </p>
+          </div>
+
+          <div>
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Target 1 (1:2 RR · +{t1Pts} pts)</span>
+            <p className="text-xl font-bold text-sky-600 dark:text-sky-400 mt-1">
+              +₹{t1ProfitInr.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs font-sans text-slate-500 mt-1">
+              Book {t1Lots} lot(s) at ₹{(plannedPremium + t1Pts).toFixed(2)}; trail rest to cost
+            </p>
+          </div>
+
+          <div>
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Full T1 + T2 Payout (1:3 RR)</span>
+            <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+              +₹{totalTargetInr.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs font-sans text-slate-500 mt-1">
+              {t2Lots > 0
+                ? `Final ${t2Lots} lot at ₹${(plannedPremium + t2Pts).toFixed(2)} (+₹${t2ProfitInr.toLocaleString('en-IN')})`
+                : `Single lot full exit at T1`}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400">
+          <span>
+            Recommended Margin Buffer (including brokerage &amp; potential flip):{' '}
+            <strong className="text-slate-900 dark:text-slate-200 font-mono tabular-nums">
+              ₹{Math.round(flipCapitalInr * 1.25).toLocaleString('en-IN')}
+            </strong>
+          </span>
+          <span>
+            2x Sweep Flip Status:{' '}
+            <strong className={params.enable2xFlip ? 'text-amber-700 dark:text-amber-300' : 'text-slate-900 dark:text-slate-200'}>
+              {params.enable2xFlip
+                ? `ON (${flipLots} lots = ₹${flipCapitalInr.toLocaleString('en-IN')})`
+                : `OFF (${flipLots} lots = ₹${flipCapitalInr.toLocaleString('en-IN')})`}
+            </strong>
+          </span>
+        </div>
+      </section>
+
+      {/* Step-by-Step Entry & Exit Rules */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display border-b border-slate-200 dark:border-slate-800/80 pb-2.5">
+            01. Entry Rules — When to Buy CE or PE
+          </h3>
+          <ol className="space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed list-decimal list-inside">
+            <li>
+              <strong className="text-slate-900 dark:text-slate-100">Ignore 09:15 IST:</strong> Never trade or mark the 09:15:00 opening candle; it absorbs overnight gap volatility.
+            </li>
+            <li>
+              <strong className="text-slate-900 dark:text-slate-100">Lock First 1m Red Bar (09:16+):</strong> Wait for the first 1-minute candle from 09:16 onwards that closes Red (<code className="font-mono text-rose-600 dark:text-rose-300">Close &lt; Open</code>). Mark its <code className="font-mono text-emerald-700 dark:text-emerald-300">High</code>, <code className="font-mono text-amber-700 dark:text-amber-300">Mid</code>, and <code className="font-mono text-rose-600 dark:text-rose-300">Low</code>.
+            </li>
+            <li>
+              <strong className="text-slate-900 dark:text-slate-100">Pick ₹40 Strikes (₹25–₹50):</strong> Immediately select one CE strike and one PE strike from the weekly chain trading closest to ₹40 (within ₹25–₹50).
+            </li>
+            <li>
+              <strong className="text-slate-900 dark:text-slate-100">Closed-Candle Breakout/Breakdown:</strong> Never enter on a running tick. Buy <strong>CE</strong> only when a 1m Spot candle closes strictly above <code className="font-mono text-emerald-700 dark:text-emerald-300">Red Bar High</code>; buy <strong>PE</strong> only when a 1m Spot candle closes strictly below <code className="font-mono text-rose-600 dark:text-rose-300">Red Bar Low</code>.
+            </li>
+            <li>
+              <strong className="text-slate-900 dark:text-slate-100">Liquidity Sweep Flip:</strong> If Spot breaks below Low (triggering PE) and then snaps back to close strictly above <code className="font-mono text-amber-700 dark:text-amber-300">Red Bar Mid</code>, exit PE immediately and flip into CE (and vice versa if Spot breaks High then closes below Mid).
+            </li>
+          </ol>
+        </section>
+
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display border-b border-slate-200 dark:border-slate-800/80 pb-2.5">
+            02. Exit Rules &amp; Simulator Controls Explained
+          </h3>
+          <div className="space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+            <p>
+              <strong className="text-slate-900 dark:text-slate-100">Stop-Loss (SL) &amp; 1R Risk:</strong> Placed at the entry candle&apos;s option low (when risk is 12–{params.maxRiskPts} pts) or capped at <code className="font-mono text-rose-600 dark:text-rose-300">Entry - {params.maxRiskPts} pts</code>. For example, if you buy at <strong>₹40</strong> with SL at <strong>₹25</strong>, your <code className="font-mono">1R Risk = 40 - 25 = 15 pts</code>.
+            </p>
+            <p>
+              <strong className="text-slate-900 dark:text-slate-100">How 1:2 &amp; 1:3 Targets Are Calculated:</strong> Target 1 (<code className="font-mono text-sky-700 dark:text-sky-300">1:2 RR = Entry + 2 × Risk</code>) = <code className="font-mono">40 + 30 = ₹70</code>. Target 2 (<code className="font-mono text-emerald-700 dark:text-emerald-300">1:3 RR = Entry + 3 × Risk</code>) = <code className="font-mono">40 + 45 = ₹85</code>.
+            </p>
+            <p>
+              <strong className="text-slate-900 dark:text-slate-100">Partial Booking &amp; Last-1-Lot Profit-Lock TSL:</strong> At <strong>Target 1 (1:2)</strong>, book {t1Lots} lots in realized profit and shift the last <strong>{Math.max(1, t2Lots)} runner lot</strong> SL to your <strong>Entry Price (₹40)</strong>. Once LTP reaches <strong>1:3 (₹85)</strong>, instead of closing early, <strong>Last-Lot TSL</strong> locks minimum <strong>+2R (₹70)</strong> and continuously trails upward locking ~72% of peak open profit (e.g., if option rallies to ₹140, TSL rises to ~₹133), letting big trend runners ride without losing notional profit.
+            </p>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 space-y-2">
+              <p className="font-semibold text-slate-900 dark:text-slate-100">What the Simulator Controls Do:</p>
+              <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-200">Stream 1m / Pause:</strong> Auto-plays the 09:15–09:45 session one 1-minute candle at a time (every 0.65 seconds) so you can watch signals trigger live.
+                </li>
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-200">Step +1m:</strong> Advances the simulation by exactly one closed 1-minute candle for candle-by-candle study.
+                </li>
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-200">Run to 09:45:</strong> Fast-forwards the entire morning session to 09:45 IST to inspect the complete chart and `trial_trades.csv` journal.
+                </li>
+                <li>
+                  <strong className="text-slate-900 dark:text-slate-200">1m Primary / 5m Filter (Chart Toggle):</strong> Switches the chart between the 1-minute entry chart (with SMA-30/31 cloud) and the 5-minute First Red Bar confirmation chart (ignoring 09:15–09:20).
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* How to Confirm the Scanner Is Actively Running */}
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 space-y-3">
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display border-b border-slate-200 dark:border-slate-800/80 pb-2.5">
+          03. How to Know the Scanner Is Running on a Trading Day
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+          <div className="space-y-2">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">In This Live Web Terminal (Market Live Tab):</p>
+            <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Scan Counter &amp; Last Checked IST:</strong> Increments every 8 seconds while polling live NSE Nifty 50 1-minute candles (`Scan #1, #2, #3...`).
+              </li>
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Next 1m Close Countdown:</strong> Counts down the exact seconds remaining until the current 1-minute candle closes and gets evaluated.
+              </li>
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Strategy Stage Checklist:</strong> Shows live progress from `09:15 Excluded` → `First Red Bar Locked` → `₹40 Strikes Picked` → `Closed-Bar Eval`.
+              </li>
+            </ul>
+          </div>
+          <div className="space-y-2">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">In Python (`nifty_916_scanner.py --live`):</p>
+            <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Console Heartbeat Line:</strong> Prints `[HEARTBEAT HH:MM:SS IST] Scanner active | Last Closed Bar | Spot` every polling cycle so you know the process has not stalled.
+              </li>
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Candle-Close Event Banner:</strong> Prints each new 1-minute close, locked Red Bar box, selected ₹40 strikes, and logs fills to `trial_trades.csv`.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* Deep Dive: Liquidity Sweep & Reversal Flip */}
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 space-y-4">
+        <div className="border-b border-slate-200 dark:border-slate-800/80 pb-2.5">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
+            04. What Is a Liquidity Sweep &amp; Reversal Flip?
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+            A Liquidity Sweep happens when Nifty Spot pokes outside the First Red Bar box to trigger breakout traders&apos; stop-losses, immediately runs out of follow-through, and snaps back across the Red Bar Midpoint—signaling a high-conviction trap reversal.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+          <div className="p-3.5 rounded-md bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 space-y-2">
+            <p className="font-semibold text-emerald-800 dark:text-emerald-300">
+              Bullish Liquidity Sweep (PE Exit → CE Flip)
+            </p>
+            <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-300">
+              <li>First Red Bar locks (e.g., High <strong>25,954</strong> · Mid <strong>25,935</strong> · Low <strong>25,916</strong>).</li>
+              <li>Nifty breaks below <strong>Low (25,916)</strong>, sweeping retail stop-losses (a PE Buy may trigger).</li>
+              <li>Buyers absorb the selling and a subsequent 1-min candle <strong>closes strictly above Mid (25,935)</strong>.</li>
+              <li><strong>Scanner Action:</strong> Immediately exits the losing PE leg and flips into the selected <strong>₹40 CE contract</strong> (using {params.enable2xFlip ? `2x lots (${params.lots * 2})` : `${params.lots} lots`}).</li>
+            </ol>
+          </div>
+
+          <div className="p-3.5 rounded-md bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/50 space-y-2">
+            <p className="font-semibold text-rose-800 dark:text-rose-300">
+              Bearish Liquidity Sweep (CE Exit → PE Flip)
+            </p>
+            <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-300">
+              <li>First Red Bar locks its High / Mid / Low box from 09:16+ onwards.</li>
+              <li>Nifty spikes above <strong>Red Bar High</strong>, trapping late CE breakout buyers.</li>
+              <li>Sellers step in and a subsequent 1-min candle <strong>closes strictly below Red Bar Mid</strong>.</li>
+              <li><strong>Scanner Action:</strong> Immediately closes any open CE position and flips into the selected <strong>₹40 PE contract</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      {/* Fyers API v3 Keys & GitHub -> Vercel Encrypted Deployment */}
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 space-y-4">
+        <div className="border-b border-slate-200 dark:border-slate-800/80 pb-2.5">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
+            05. Required Fyers API v3 Keys &amp; GitHub → Vercel Security
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+            Live NSE Option Chain &amp; 1-minute alerts work right away on GitHub and Vercel with zero API keys while you observe signals. When ready to switch to full Fyers algo execution, generate credentials from <span className="font-mono">myapi.fyers.in</span> and add them strictly on the server.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+          <div className="space-y-2">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">4 Credentials Required by Fyers API v3:</p>
+            <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
+              <li>
+                <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_CLIENT_ID</code>: Your App ID + app type suffix (e.g., <span className="font-mono">XJ12345-100</span>).
+              </li>
+              <li>
+                <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_SECRET_ID</code>: Private App Secret used to sign the SHA-256 auth exchange.
+              </li>
+              <li>
+                <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_REDIRECT_URI</code>: Your deployed callback URL (e.g., <span className="font-mono">https://your-app.vercel.app/api/fyers/callback</span>).
+              </li>
+              <li>
+                <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_ACCESS_TOKEN</code>: Daily OAuth session token generated after login (expires every morning per SEBI rules).
+              </li>
+            </ul>
+          </div>
+
+          <div className="space-y-2">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">Vercel Encryption &amp; GitHub Safety Rules:</p>
+            <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Yes, Vercel Encrypts Env Vars:</strong> Variables added in Vercel Project Settings → Environment Variables are encrypted at rest (AES-256) and served over HTTPS/TLS.
+              </li>
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Never Use VITE_ Prefix for Secrets:</strong> Only read Fyers keys inside serverless <span className="font-mono">/api/*</span> routes or Python—anything prefixed with <span className="font-mono">VITE_</span> gets bundled into public browser JS.
+              </li>
+              <li>
+                <strong className="text-slate-900 dark:text-slate-200">Safe to Push to GitHub:</strong> <span className="font-mono">.gitignore</span> excludes <span className="font-mono">.env*</span> and <span className="font-mono">trial_trades.csv</span>, and <span className="font-mono">/api/live-nifty.ts</span> + <span className="font-mono">vercel.json</span> are ready for Vercel. (Note: Use Fyers REST polling on Vercel serverless; run the Python script for persistent WebSocket streaming.)
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};
+
+

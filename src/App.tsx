@@ -1,0 +1,1477 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Download,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  SkipForward,
+  FastForward,
+  Upload,
+  Volume2,
+  VolumeX,
+  Sun,
+  Moon,
+} from 'lucide-react';
+import scannerSource from '../python/nifty_916_scanner.py?raw';
+import {
+  ClosedTrade,
+  LiveChainRow,
+  OptionChainSourceType,
+  RawBarTuple,
+  StrategyParams,
+  TOTAL_SESSION_BARS,
+  runSimulationUpToStep,
+} from './engine/scannerEngine';
+import { RunningBarPreview, SpotChart } from './components/SpotChart';
+import { OptionChart } from './components/OptionChart';
+import { OptionChainPanel } from './components/OptionChainPanel';
+import { TradeJournalPanel } from './components/TradeJournalPanel';
+import { BacktestPanel } from './components/BacktestPanel';
+import { PythonSourcePanel } from './components/PythonSourcePanel';
+import { StrategyGuidePanel } from './components/StrategyGuidePanel';
+import { CopySymbolButton } from './components/CopySymbolButton';
+import { playCue, playStrategyAlertSound } from './utils/soundAlerts';
+import {
+  getCurrentWeekNiftyExpiry,
+  getNseMarketState,
+} from './utils/marketTime';
+
+type ActiveTab = 'terminal' | 'chain' | 'journal' | 'backtest' | 'guide' | 'python';
+type MarketModeTab = 'live' | 'closed_replay';
+
+interface LiveFeedResponse {
+  ok: boolean;
+  source: string;
+  fetchedAtIst: string;
+  todayDateIst: string;
+  liveSpotPrice: number;
+  indiaVix?: number | null;
+  impliedIvPct?: number | null;
+  optionChainSource?: OptionChainSourceType;
+  liveOptionChain?: LiveChainRow[] | null;
+  nseExpiryPrefix?: string | null;
+  nseLotSize?: number | null;
+  fyersError?: string;
+  lastTickIst: string;
+  lastClosedBarTime: string | null;
+  warmupBars: RawBarTuple[];
+  closedBars: RawBarTuple[];
+  runningBar: RunningBarPreview | null;
+  error?: string;
+}
+
+export default function App() {
+  const initialExpiry = useMemo(() => getCurrentWeekNiftyExpiry(), []);
+  const initialMarketState = useMemo(() => getNseMarketState(), []);
+
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage.getItem('nifty916-theme');
+      if (saved === 'light' || saved === 'dark') return saved;
+    }
+    return 'dark';
+  });
+
+  const [marketTab, setMarketTab] = useState<MarketModeTab>(() =>
+    initialMarketState.status === 'LIVE' ? 'live' : 'closed_replay'
+  );
+  const [marketState, setMarketState] = useState(() => getNseMarketState());
+  const [expiryInfo, setExpiryInfo] = useState(() => getCurrentWeekNiftyExpiry());
+
+  // Live Market Scanner state
+  const [liveScanActive, setLiveScanActive] = useState<boolean>(true);
+  const [liveFeed, setLiveFeed] = useState<LiveFeedResponse | null>(null);
+  const [liveLoading, setLiveLoading] = useState<boolean>(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [scanCount, setScanCount] = useState<number>(0);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('terminal');
+  const [chartTimeframe, setChartTimeframe] = useState<'1m' | '5m'>('1m');
+  const [stepIndex, setStepIndex] = useState<number>(TOTAL_SESSION_BARS);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [customBars, setCustomBars] = useState<RawBarTuple[] | undefined>(undefined);
+  const [customCsvName, setCustomCsvName] = useState<string | null>(null);
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
+
+  const [params, setParams] = useState<StrategyParams>({
+    expiryPrefix: initialExpiry.prefix,
+    lotSize: 65,
+    lots: 3,
+    maxRiskPts: 15,
+    enable2xFlip: false,
+    enableLastLotTsl: true,
+    customCeStrike: null,
+    customPeStrike: null,
+  });
+
+  type MinuteQuoteMap = Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
+  const [recordedQuotesByDate, setRecordedQuotesByDate] = useState<Record<string, MinuteQuoteMap>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem('nifty916-live-quotes-v1');
+      return raw ? (JSON.parse(raw) as Record<string, MinuteQuoteMap>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const [frozenLiveTradesByDate, setFrozenLiveTradesByDate] = useState<Record<string, ClosedTrade[]>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem('nifty916-frozen-trades-v1');
+      return raw ? (JSON.parse(raw) as Record<string, ClosedTrade[]>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    window.localStorage.setItem('nifty916-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const clockTimer = window.setInterval(() => {
+      const nextState = getNseMarketState();
+      setMarketState(nextState);
+      const nextExp = getCurrentWeekNiftyExpiry();
+      setExpiryInfo(nextExp);
+    }, 1000);
+    return () => window.clearInterval(clockTimer);
+  }, []);
+
+  const expiryManuallyEditedRef = useRef<boolean>(false);
+  const lotSizeManuallyEditedRef = useRef<boolean>(false);
+
+  const fetchLiveMarket = React.useCallback(async () => {
+    setLiveLoading(true);
+    try {
+      const res = await fetch('/api/live-nifty');
+      const data = (await res.json()) as LiveFeedResponse;
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Feed error HTTP ${res.status}`);
+      }
+      setLiveFeed(data);
+      setLiveError(null);
+      setScanCount((c) => c + 1);
+      if (data.todayDateIst && data.lastClosedBarTime && data.liveOptionChain && data.liveOptionChain.length > 0) {
+        setRecordedQuotesByDate((prev) => {
+          const dayMap = prev[data.todayDateIst] ?? {};
+          if (dayMap[data.lastClosedBarTime!]) return prev;
+          const strikeMap: Record<number, { ceLtp: number; peLtp: number }> = {};
+          for (const row of data.liveOptionChain!) {
+            strikeMap[row.strike] = { ceLtp: row.ceLtp, peLtp: row.peLtp };
+          }
+          const next = {
+            ...prev,
+            [data.todayDateIst]: {
+              ...dayMap,
+              [data.lastClosedBarTime!]: strikeMap,
+            },
+          };
+          try {
+            window.localStorage.setItem('nifty916-live-quotes-v1', JSON.stringify(next));
+          } catch {
+            // ignore storage quota errors
+          }
+          return next;
+        });
+      }
+      if (data.nseExpiryPrefix || data.nseLotSize) {
+        setParams((prev) => ({
+          ...prev,
+          ...(data.nseExpiryPrefix && !expiryManuallyEditedRef.current
+            ? { expiryPrefix: data.nseExpiryPrefix }
+            : {}),
+          ...(data.nseLotSize && !lotSizeManuallyEditedRef.current
+            ? { lotSize: data.nseLotSize }
+            : {}),
+        }));
+      }
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Unable to reach live Nifty feed');
+    } finally {
+      setLiveLoading(false);
+    }
+  }, []);
+
+  // Always load latest NSE Option Chain & spot on mount/live tab; poll every 8s during market hours
+  useEffect(() => {
+    void fetchLiveMarket();
+  }, [fetchLiveMarket]);
+
+  useEffect(() => {
+    if (marketTab !== 'live') return;
+    if (marketState.status !== 'LIVE' && marketState.status !== 'PRE_OPEN') return;
+
+    void fetchLiveMarket();
+    if (!liveScanActive) return;
+
+    const pollTimer = window.setInterval(() => {
+      void fetchLiveMarket();
+    }, 8000);
+    return () => window.clearInterval(pollTimer);
+  }, [marketTab, marketState.status, liveScanActive, fetchLiveMarket]);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const prevStepRef = useRef<number>(TOTAL_SESSION_BARS);
+  const prevLiveAlertIdRef = useRef<string | null>(null);
+
+  const hasLiveTodayBars = Boolean(liveFeed && liveFeed.closedBars.length > 0);
+  const isUsingLiveBars =
+    marketTab === 'live' &&
+    hasLiveTodayBars &&
+    (marketState.status === 'LIVE' || marketState.status === 'CLOSED');
+
+  const maxSteps = isUsingLiveBars
+    ? liveFeed!.closedBars.length
+    : customBars
+    ? customBars.length
+    : TOTAL_SESSION_BARS;
+
+  const snapshot = useMemo(() => {
+    if (isUsingLiveBars && liveFeed) {
+      return runSimulationUpToStep(
+        liveFeed.closedBars.length,
+        params,
+        liveFeed.closedBars,
+        liveFeed.warmupBars,
+        true,
+        liveFeed.liveSpotPrice,
+        {
+          indiaVix: liveFeed.indiaVix,
+          impliedIvPct: liveFeed.impliedIvPct,
+          optionChainSource: liveFeed.optionChainSource,
+          liveRows: liveFeed.liveOptionChain,
+          todayDateIst: liveFeed.todayDateIst,
+          recordedMinuteQuotes: recordedQuotesByDate[liveFeed.todayDateIst],
+        }
+      );
+    }
+    // Simulated Trial Replay is strictly isolated from live market polling so simulated trades stay deterministic
+    return runSimulationUpToStep(stepIndex, params, customBars, undefined, false, undefined, {
+      indiaVix: 13.5,
+      todayDateIst: '2026-12-15',
+    });
+  }, [isUsingLiveBars, liveFeed, stepIndex, params, customBars, recordedQuotesByDate]);
+
+  // Freeze closed live trades permanently on exit so subsequent live polls never alter closed trade records
+  useEffect(() => {
+    if (!isUsingLiveBars || !liveFeed || snapshot.closedTrades.length === 0) return;
+    const dateKey = liveFeed.todayDateIst;
+    setFrozenLiveTradesByDate((prev) => {
+      const existing = prev[dateKey] ?? [];
+      const existingKeys = new Set(
+        existing.map((t) => `${t.tradeId}-${t.entryTime}-${t.exitTime}-${t.symbol}-${t.exitReason}`)
+      );
+      const newlyClosed = snapshot.closedTrades.filter(
+        (t) => !existingKeys.has(`${t.tradeId}-${t.entryTime}-${t.exitTime}-${t.symbol}-${t.exitReason}`)
+      );
+      if (newlyClosed.length === 0) return prev;
+      const merged = [...existing, ...newlyClosed];
+      const next = { ...prev, [dateKey]: merged };
+      try {
+        window.localStorage.setItem('nifty916-frozen-trades-v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, [isUsingLiveBars, liveFeed, snapshot.closedTrades]);
+
+  // Trigger distinct sound & voice cues on replay step advance
+  useEffect(() => {
+    if (isUsingLiveBars) return;
+    if (stepIndex > prevStepRef.current) {
+      const currentAlerts = snapshot.alerts.filter(
+        (a) => a.timeStr === snapshot.currentTimeStr
+      );
+      if (currentAlerts.length > 0) {
+        const priority =
+          currentAlerts.find(
+            (a) =>
+              a.category === 'SWEEP' ||
+              a.category === 'SIGNAL' ||
+              a.category === 'TARGET' ||
+              a.category === 'EXIT'
+          ) ?? currentAlerts[0];
+        playStrategyAlertSound(priority, soundEnabled, voiceEnabled);
+      }
+    }
+    prevStepRef.current = stepIndex;
+  }, [isUsingLiveBars, stepIndex, snapshot.alerts, snapshot.currentTimeStr, soundEnabled, voiceEnabled]);
+
+  // Trigger sound & voice cues when a new live closed candle produces a new top alert
+  useEffect(() => {
+    if (!isUsingLiveBars || snapshot.alerts.length === 0) return;
+    const newest = snapshot.alerts[0];
+    if (prevLiveAlertIdRef.current === null) {
+      prevLiveAlertIdRef.current = newest.id;
+      return;
+    }
+    if (newest.id !== prevLiveAlertIdRef.current) {
+      prevLiveAlertIdRef.current = newest.id;
+      if (
+        newest.category === 'SWEEP' ||
+        newest.category === 'SIGNAL' ||
+        newest.category === 'TARGET' ||
+        newest.category === 'EXIT' ||
+        newest.category === 'LOCK'
+      ) {
+        playStrategyAlertSound(newest, soundEnabled, voiceEnabled);
+      }
+    }
+  }, [isUsingLiveBars, snapshot.alerts, soundEnabled, voiceEnabled]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    if (stepIndex >= maxSteps) {
+      setIsPlaying(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setStepIndex((prev) => {
+        if (prev >= maxSteps) {
+          setIsPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, 650);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, stepIndex, maxSteps]);
+
+  const handleDownloadPython = () => {
+    const blob = new Blob([scannerSource], { type: 'text/plain;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'nifty_916_scanner.py';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleReset = () => {
+    setIsPlaying(false);
+    setStepIndex(1);
+  };
+
+  const handleTogglePlay = () => {
+    if (stepIndex >= maxSteps) {
+      setStepIndex(1);
+      setIsPlaying(true);
+    } else {
+      setIsPlaying((p) => !p);
+    }
+  };
+
+  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCsvError(null);
+    try {
+      const text = await file.text();
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length < 3) {
+        throw new Error('CSV must include a header row and at least 2 candle rows.');
+      }
+      const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+      const tIdx = headers.findIndex((h) => h === 'time' || h === 'timestamp' || h === 'time_str');
+      const oIdx = headers.indexOf('open');
+      const hIdx = headers.indexOf('high');
+      const lIdx = headers.indexOf('low');
+      const cIdx = headers.indexOf('close');
+      const vIdx = headers.indexOf('volume');
+
+      if (tIdx === -1 || oIdx === -1 || hIdx === -1 || lIdx === -1 || cIdx === -1) {
+        throw new Error('CSV requires timestamp/time, open, high, low, close columns.');
+      }
+
+      const parsed: Array<[string, number, number, number, number, number]> = [];
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(',').map((s) => s.trim());
+        const rawT = cols[tIdx];
+        const hhmmMatch = rawT.match(/(\d{2}:\d{2})/);
+        const tStr = hhmmMatch ? hhmmMatch[1] : rawT.slice(0, 5);
+        const o = Number(cols[oIdx]);
+        const h = Number(cols[hIdx]);
+        const l = Number(cols[lIdx]);
+        const c = Number(cols[cIdx]);
+        const v = vIdx !== -1 ? Number(cols[vIdx]) || 100000 : 100000;
+        if (!Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) {
+          continue;
+        }
+        parsed.push([tStr, o, h, l, c, v]);
+      }
+
+      if (parsed.length < 2) {
+        throw new Error('No valid OHLC rows found in uploaded CSV.');
+      }
+
+      setIsPlaying(false);
+      setCustomBars(parsed);
+      setCustomCsvName(file.name);
+      setStepIndex(parsed.length);
+    } catch (err) {
+      setCsvError(err instanceof Error ? err.message : 'Unable to parse CSV file.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const clearCustomCsv = () => {
+    setIsPlaying(false);
+    setCustomBars(undefined);
+    setCustomCsvName(null);
+    setCsvError(null);
+    setStepIndex(TOTAL_SESSION_BARS);
+  };
+
+  const displayedClosedTrades =
+    isUsingLiveBars && liveFeed
+      ? frozenLiveTradesByDate[liveFeed.todayDateIst] ?? snapshot.closedTrades
+      : snapshot.closedTrades;
+  const displayedRealizedPnl =
+    Math.round(displayedClosedTrades.reduce((acc, t) => acc + t.pnlInr, 0) * 100) / 100;
+  const netPnl = displayedRealizedPnl + snapshot.totalUnrealizedPnl;
+  const aboveCloud = snapshot.spotClose >= Math.max(snapshot.sma30, snapshot.sma31);
+  const isDark = theme === 'dark';
+  const secsToNextCandle = 60 - marketState.istClock.second;
+
+  const totalQty = params.lots * params.lotSize;
+  const refPremium = snapshot.activePosition
+    ? snapshot.activePosition.entryPrice
+    : snapshot.ceLiveLtp && snapshot.peLiveLtp
+    ? Math.round(((snapshot.ceLiveLtp + snapshot.peLiveLtp) / 2) * 100) / 100
+    : 40;
+  const capitalRequired = Math.round(refPremium * totalQty);
+  const maxSlRiskInr = params.maxRiskPts * totalQty;
+  const t1Lots = params.lots > 1 ? Math.max(1, params.lots - 1) : params.lots;
+  const t2Lots = params.lots - t1Lots;
+  const fullTargetInr =
+    params.maxRiskPts * 2 * t1Lots * params.lotSize +
+    params.maxRiskPts * 3 * t2Lots * params.lotSize;
+  const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+  const marginBufferInr = Math.round(refPremium * flipLots * params.lotSize * 1.25);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0b0f17] dark:text-slate-100 flex flex-col transition-colors">
+      {/* Top Bar Contract: Desktop 3 zones separated by gap-8; Mobile shows visible wrapped nav row */}
+      <header className="border-b border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-[#0b0f17]/95 backdrop-blur sticky top-0 z-30">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3 md:gap-8">
+          {/* Zone 1: Single text element wordmark */}
+          <a
+            href="#terminal"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('terminal');
+            }}
+            className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display whitespace-nowrap shrink-0"
+          >
+            Nifty 9:16 Scanner
+          </a>
+
+          {/* Zone 2 (Desktop): 5 concise single-line navigation links */}
+          <nav className="hidden md:flex items-center gap-6 overflow-x-auto text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => setActiveTab('terminal')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'terminal'
+                  ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Terminal
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('chain')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'chain'
+                  ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Option Chain
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('journal')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'journal'
+                  ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Trade Journal
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('backtest')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'backtest'
+                  ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              1-Yr Backtest
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('guide')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'guide'
+                  ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Strategy &amp; Capital
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('python')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'python'
+                  ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Python Source
+            </button>
+          </nav>
+
+          {/* Zone 3: 1 primary action */}
+          <div className="shrink-0">
+            <button
+              type="button"
+              onClick={handleDownloadPython}
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="sm:hidden">Python .py</span>
+              <span className="hidden sm:inline">Download Python</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Navigation Strip: Always visible below top row on screens < md */}
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden border-t border-slate-200 dark:border-slate-800/80 px-3 py-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium bg-slate-50/90 dark:bg-[#0e1420]"
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('terminal')}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'terminal'
+                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Terminal
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('chain')}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'chain'
+                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Option Chain
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('journal')}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'journal'
+                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Trade Journal
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('backtest')}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'backtest'
+                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            1-Yr Backtest
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('guide')}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'guide'
+                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Strategy &amp; Capital
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('python')}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === 'python'
+                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Python Source
+          </button>
+        </nav>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
+        {/* Session Mode (Market Live vs Market Closed), Current Week Expiry & Theme Bar */}
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-3.5 sm:px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+            {/* Market Live vs Market Closed Tab Switch */}
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setMarketTab('live')}
+                className={`flex-1 sm:flex-initial px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                  marketTab === 'live'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                {marketState.status === 'LIVE' ? 'Market Live' : 'Live Market Feed'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarketTab('closed_replay')}
+                className={`flex-1 sm:flex-initial px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                  marketTab === 'closed_replay'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Market Closed · Trial Replay
+              </button>
+            </div>
+
+            {/* Real-time IST Clock & NSE Status (unboxed text with typographic separators) */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span
+                className={`font-semibold ${
+                  marketState.status === 'LIVE'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : marketState.status === 'PRE_OPEN'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {marketState.label}
+              </span>
+              <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                {marketState.istClock.dateStr} {marketState.istClock.timeStr} IST
+              </span>
+              <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+              <span className="text-slate-600 dark:text-slate-400">{marketState.countdownText}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-4">
+            {/* Current Week Expiry Display + Holiday Override */}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-slate-600 dark:text-slate-400">
+                Expiry: <strong className="text-slate-900 dark:text-slate-100">{expiryInfo.formattedDate}</strong>
+              </span>
+              <input
+                type="text"
+                value={params.expiryPrefix}
+                onChange={(e) => {
+                  expiryManuallyEditedRef.current = true;
+                  setParams((p) => ({
+                    ...p,
+                    expiryPrefix: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14) || expiryInfo.prefix,
+                  }));
+                }}
+                aria-label="Current week Nifty expiry prefix"
+                className="w-28 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-xs focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            {/* Light / Dark Theme Toggle */}
+            <button
+              type="button"
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-[#0b0f17] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+            >
+              {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-700" />}
+              <span>{isDark ? 'Light Mode' : 'Dark Mode'}</span>
+            </button>
+          </div>
+        </section>
+
+        {/* When Live Market tab is selected while NSE has no intraday bars yet (weekend / pre-open) */}
+        {marketTab === 'live' && marketState.status !== 'LIVE' && !hasLiveTodayBars && (
+          <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
+                {marketState.detail}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Active weekly contract prefix is locked to <code className="font-mono text-amber-700 dark:text-amber-300">{params.expiryPrefix}</code> ({expiryInfo.formattedDate}). Live NSE Nifty 50 1-minute scanning starts automatically during 09:15–15:30 IST Monday–Friday; use Market Closed · Trial Replay to test the scanner anytime.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMarketTab('closed_replay')}
+              className="px-4 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              Open Market Closed · Trial Replay
+            </button>
+          </section>
+        )}
+
+        {/* Live Scanner Heartbeat & Pipeline Panel (shown when Live NSE session bars are active) */}
+        {marketTab === 'live' && (marketState.status === 'LIVE' || hasLiveTodayBars) && (
+          <section className="bg-white dark:bg-[#111827] border border-emerald-300 dark:border-emerald-700/60 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-400 font-display uppercase tracking-wide">
+                    {marketState.status !== 'LIVE'
+                      ? 'NSE Session Loaded · Closing Option Chain'
+                      : liveScanActive
+                      ? 'Scanner Running · Live NSE 1m + Option Chain'
+                      : 'Live Scanner Paused'}
+                  </span>
+                  <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    Scan #{scanCount}
+                  </span>
+                  <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                    {liveFeed ? `Updated ${liveFeed.fetchedAtIst} IST` : 'Connecting to NSE feed...'}
+                  </span>
+                  <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums font-medium text-amber-700 dark:text-amber-300">
+                    Next 1m bar close in {String(secsToNextCandle).padStart(2, '0')}s
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {liveError ? (
+                    <span className="text-rose-600 dark:text-rose-400">{liveError}</span>
+                  ) : liveFeed ? (
+                    <>
+                      Source: <strong className="text-slate-800 dark:text-slate-200">{liveFeed.source}</strong> ·{' '}
+                      Closed bars evaluated: <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">{liveFeed.closedBars.length}</strong>{' '}
+                      (Last closed: <strong className="font-mono tabular-nums">{liveFeed.lastClosedBarTime ?? 'Waiting 09:15'} IST</strong>)
+                      {liveFeed.runningBar && (
+                        <>
+                          {' '}· Forming <span className="font-mono tabular-nums">{liveFeed.runningBar.timeStr}</span> bar at{' '}
+                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                            {liveFeed.runningBar.close.toFixed(2)}
+                          </span>{' '}
+                          (waits for close)
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    'Fetching today’s live 1-minute Nifty 50 candles and prior-day SMA-30/31 warm-up bars...'
+                  )}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setLiveScanActive((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    liveScanActive
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                      : 'bg-slate-200 text-slate-800 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {liveScanActive ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>{liveScanActive ? 'Pause Scan' : 'Resume Scan'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void fetchLiveMarket()}
+                  disabled={liveLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${liveLoading ? 'animate-spin' : ''}`} />
+                  <span>{liveLoading ? 'Scanning...' : 'Scan Now'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 4-Step Live Strategy Progress Checklist */}
+            <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 text-xs">
+              <div className="text-slate-700 dark:text-slate-300">
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">1. 09:15 Filter:</span>{' '}
+                {snapshot.sessionCandles.length >= 1 ? 'Ignored ✓' : 'Waiting 09:15 close'}
+              </div>
+              <div className="text-slate-700 dark:text-slate-300">
+                <span className={snapshot.redBar1m ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                  2. First Red Bar:
+                </span>{' '}
+                {snapshot.redBar1m ? `Locked ${snapshot.redBar1m.barTime} ✓` : 'Scanning 09:16+...'}
+              </div>
+              <div className="text-slate-700 dark:text-slate-300">
+                <span className={snapshot.selectedStrikes ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 font-semibold'}>
+                  3.{' '}
+                  {snapshot.optionChainSource === 'FYERS_LIVE'
+                    ? 'Fyers Live:'
+                    : snapshot.optionChainSource === 'NSE_LIVE'
+                    ? `NSE Live (IV ${snapshot.impliedIvUsed.toFixed(1)}%):`
+                    : `Est. (VIX ${snapshot.indiaVixUsed.toFixed(1)}%):`}
+                </span>{' '}
+                {snapshot.selectedStrikes
+                  ? `${snapshot.selectedStrikes.ceStrike}CE / ${snapshot.selectedStrikes.peStrike}PE ✓`
+                  : 'Pending Red Bar'}
+              </div>
+              <div className="text-slate-700 dark:text-slate-300">
+                <span className="text-sky-700 dark:text-sky-400 font-semibold">4. Signal Watch:</span>{' '}
+                {snapshot.activePosition
+                  ? `Active ${snapshot.activePosition.side} Leg`
+                  : snapshot.redBar1m
+                  ? 'Watching 1m closes...'
+                  : 'Standby'}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Simulation Playback & Strategy Parameters Toolbar */}
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            {/* Playback Controls (shown in Trial Replay or when Live feed hasn't loaded; shows live summary when live) */}
+            {isUsingLiveBars ? (
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Live Session Mode ({liveFeed?.todayDateIst})
+                </span>
+                <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                  Evaluated up to {snapshot.currentTimeStr} IST ({snapshot.sessionCandles.length} closed bars)
+                </span>
+              </div>
+            ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                title="Auto-stream closed 1-minute candles from 09:15 to 09:45 IST"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0"
+              >
+                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{isPlaying ? 'Pause' : stepIndex >= maxSteps ? 'Replay Session' : 'Stream 1m'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setStepIndex((s) => Math.min(maxSteps, s + 1));
+                }}
+                disabled={stepIndex >= maxSteps}
+                title="Advance simulation by exactly one closed 1-minute candle"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+                <span>Step +1m</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setStepIndex(maxSteps);
+                }}
+                disabled={stepIndex >= maxSteps}
+                title="Fast-forward the entire morning session to 09:45 IST"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+              >
+                <FastForward className="w-3.5 h-3.5" />
+                <span>Run to 09:45</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset</span>
+              </button>
+
+              <div className="flex items-center gap-2.5 w-full sm:w-auto sm:ml-2 sm:pl-3 sm:border-l border-slate-200 dark:border-slate-800 pt-1 sm:pt-0">
+                <input
+                  type="range"
+                  min={1}
+                  max={maxSteps}
+                  value={stepIndex}
+                  onChange={(e) => {
+                    setIsPlaying(false);
+                    setStepIndex(Number(e.target.value));
+                  }}
+                  aria-label="Simulation candle time scrubber"
+                  className="flex-1 sm:w-36 accent-amber-500 cursor-pointer"
+                />
+                <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {snapshot.currentTimeStr} IST ({stepIndex}/{maxSteps})
+                </span>
+              </div>
+            </div>
+            )}
+
+            {/* Strategy Parameters & CSV Loader */}
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                <span>Lots</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={params.lots}
+                  onChange={(e) =>
+                    setParams((p) => ({ ...p, lots: Math.max(1, Number(e.target.value) || 1) }))
+                  }
+                  className="w-14 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+                />
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                <span>Lot Size</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={params.lotSize}
+                  onChange={(e) => {
+                    lotSizeManuallyEditedRef.current = true;
+                    setParams((p) => ({ ...p, lotSize: Math.max(1, Number(e.target.value) || 65) }));
+                  }}
+                  className="w-16 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+                />
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                <span>Max SL (pts)</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={50}
+                  value={params.maxRiskPts}
+                  onChange={(e) =>
+                    setParams((p) => ({
+                      ...p,
+                      maxRiskPts: Math.max(5, Number(e.target.value) || 15),
+                    }))
+                  }
+                  className="w-14 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setParams((p) => ({ ...p, enable2xFlip: !p.enable2xFlip }))}
+                className={`px-3 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  params.enable2xFlip
+                    ? 'bg-amber-50 border-amber-300 text-amber-800 dark:bg-amber-500/15 dark:border-amber-400/50 dark:text-amber-300'
+                    : 'bg-slate-100 border-slate-300 text-slate-700 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                2x Sweep Flip: {params.enable2xFlip ? 'ON' : 'OFF'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setParams((p) => ({ ...p, enableLastLotTsl: !(p.enableLastLotTsl !== false) }))
+                }
+                title="Trail last 1 lot past 1:3 Target using Profit-Lock TSL instead of exiting at 1:3"
+                className={`px-3 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  params.enableLastLotTsl !== false
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-300'
+                    : 'bg-slate-100 border-slate-300 text-slate-700 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Last-Lot TSL: {params.enableLastLotTsl !== false ? 'ON' : 'OFF'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSoundEnabled((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  soundEnabled
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-300'
+                    : 'bg-slate-100 border-slate-300 text-slate-600 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span>Sound: {soundEnabled ? 'ON' : 'OFF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVoiceEnabled((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  voiceEnabled && soundEnabled
+                    ? 'bg-sky-50 border-sky-300 text-sky-800 dark:bg-sky-500/15 dark:border-sky-500/40 dark:text-sky-300'
+                    : 'bg-slate-100 border-slate-300 text-slate-600 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Voice: {voiceEnabled ? 'ON' : 'OFF'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => playCue('CE_ENTRY', voiceEnabled, 'CE Buy entry triggered')}
+                className="px-2.5 py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+              >
+                Test Entry
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  playCue('SWEEP', voiceEnabled, 'Liquidity sweep reversal alert. Flip to CE')
+                }
+                className="px-2.5 py-1.5 rounded-md border border-slate-300 text-amber-700 hover:bg-slate-100 dark:border-slate-700 dark:text-amber-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+              >
+                Test Sweep
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv"
+                onChange={handleCsvUpload}
+                className="hidden"
+              />
+              {customCsvName ? (
+                <button
+                  type="button"
+                  onClick={clearCustomCsv}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+                >
+                  Using {customCsvName} · Reset Dataset
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Load 1m CSV</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {csvError && (
+            <p className="text-xs text-rose-600 dark:text-rose-400 mt-2">{csvError}</p>
+          )}
+        </section>
+
+        {/* Top 4-Column Summary Metrics Row */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* KPI 1: Nifty Spot & SMA Cloud */}
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span>{isUsingLiveBars ? 'Nifty 50 Live Spot' : 'Nifty 50 Spot'}</span>
+              <span>
+                {isUsingLiveBars && liveFeed
+                  ? `Tick ${liveFeed.lastTickIst} IST`
+                  : `${snapshot.currentTimeStr} IST`}
+              </span>
+            </div>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                {snapshot.spotClose.toFixed(2)}
+              </span>
+              <span
+                className={`text-xs font-medium ${
+                  aboveCloud ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {aboveCloud ? 'Above SMA Cloud' : 'Below SMA Cloud'}
+              </span>
+            </div>
+            <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              SMA-30 {snapshot.sma30.toFixed(1)} · SMA-31 {snapshot.sma31.toFixed(1)}
+            </div>
+          </div>
+
+          {/* KPI 2: 1-Min & 5-Min First Red Bar */}
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span>1-Min First Red Bar</span>
+              <span>{snapshot.redBar1m ? `Locked ${snapshot.redBar1m.barTime}` : 'Scanning'}</span>
+            </div>
+            {snapshot.redBar1m ? (
+              <>
+                <div className="mt-1.5 text-sm font-semibold font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                  H {snapshot.redBar1m.high.toFixed(1)} · M {snapshot.redBar1m.mid.toFixed(1)} · L{' '}
+                  {snapshot.redBar1m.low.toFixed(1)}
+                </div>
+                <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {snapshot.redBar5m
+                    ? `5m RB (${snapshot.redBar5m.barTime}): ${snapshot.redBar5m.high.toFixed(1)} / ${snapshot.redBar5m.low.toFixed(1)}`
+                    : '5m Filter: Pending 09:20+ close'}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mt-1.5 text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Waiting for Close &lt; Open
+                </div>
+                <div className="mt-2 text-xs text-slate-500">
+                  09:15 opening candle strictly excluded
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* KPI 3: ₹40 Rule Selected Strikes */}
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <span>
+                {params.customCeStrike || params.customPeStrike
+                  ? `Pinned Strikes (${params.expiryPrefix})`
+                  : `₹40 Rule Strikes (${params.expiryPrefix})`}
+              </span>
+              <span className="truncate">
+                {snapshot.optionChainSource === 'FYERS_LIVE'
+                  ? 'Fyers Live'
+                  : snapshot.optionChainSource === 'NSE_LIVE'
+                  ? `NSE Live · IV ${snapshot.impliedIvUsed.toFixed(1)}%`
+                  : `Est. VIX ${snapshot.indiaVixUsed.toFixed(1)}% · ${snapshot.remainingDteDays.toFixed(1)} DTE`}
+              </span>
+            </div>
+            {snapshot.selectedStrikes ? (
+              <div className="mt-1.5 space-y-1.5 font-mono tabular-nums text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-emerald-700 dark:text-emerald-400 font-medium truncate">
+                      {snapshot.selectedStrikes.ceSymbol}
+                    </span>
+                    <CopySymbolButton text={snapshot.selectedStrikes.ceSymbol} compact />
+                  </div>
+                  <span className="text-slate-900 dark:text-slate-100 font-semibold shrink-0">
+                    ₹{(snapshot.ceLiveLtp ?? snapshot.selectedStrikes.ceEntryScanLtp).toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-rose-700 dark:text-rose-400 font-medium truncate">
+                      {snapshot.selectedStrikes.peSymbol}
+                    </span>
+                    <CopySymbolButton text={snapshot.selectedStrikes.peSymbol} compact />
+                  </div>
+                  <span className="text-slate-900 dark:text-slate-100 font-semibold shrink-0">
+                    ₹{(snapshot.peLiveLtp ?? snapshot.selectedStrikes.peEntryScanLtp).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-1.5 text-xs text-slate-500 leading-relaxed">
+                Option chain will lock CE &amp; PE strikes once First Red Bar forms.
+              </div>
+            )}
+          </div>
+
+          {/* KPI 4: Session P&L & Active Position */}
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span>{isUsingLiveBars ? 'NSE Live Paper P&L' : 'Trial Session Net P&L'}</span>
+              <span>
+                {params.lots} lots × {params.lotSize} qty
+              </span>
+            </div>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <span
+                className={`text-xl font-bold font-mono tabular-nums ${
+                  netPnl >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {netPnl >= 0 ? '+' : ''}₹
+                {netPnl.toLocaleString('en-IN', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                {displayedClosedTrades.length} fills
+              </span>
+            </div>
+            <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
+              {snapshot.activePosition
+                ? `Open: ${snapshot.activePosition.symbol} (${snapshot.activePosition.remainingLots} lots @ ₹${snapshot.activePosition.entryPrice.toFixed(1)})`
+                : 'No open position'}
+            </div>
+          </div>
+        </section>
+
+        {/* Tab View Switcher */}
+        {activeTab === 'terminal' && (
+          <div className="space-y-5">
+            {/* Synchronized Terminal Capital & Risk Strip */}
+            <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-4 py-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 text-xs">
+              <div>
+                <span className="text-slate-600 dark:text-slate-400">
+                  Entry Capital ({params.lots} lots = {totalQty} qty)
+                </span>
+                <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  ₹{capitalRequired.toLocaleString('en-IN')}
+                  <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                    (@ ₹{refPremium.toFixed(1)})
+                  </span>
+                </p>
+              </div>
+              <div>
+                <span className="text-slate-600 dark:text-slate-400">
+                  Max Stop-Loss Risk ({params.maxRiskPts} pts)
+                </span>
+                <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
+                  -₹{maxSlRiskInr.toLocaleString('en-IN')}
+                  <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                    (-₹{(params.maxRiskPts * params.lotSize).toLocaleString('en-IN')}/lot)
+                  </span>
+                </p>
+              </div>
+              <div>
+                <span className="text-slate-600 dark:text-slate-400">
+                  Planned T1 (1:2) + T2 (1:3)
+                </span>
+                <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                  +₹{fullTargetInr.toLocaleString('en-IN')}
+                  <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                    ({t1Lots}T1/{t2Lots}T2 split)
+                  </span>
+                </p>
+              </div>
+              <div>
+                <span className="text-slate-600 dark:text-slate-400">
+                  Capital Buffer ({params.enable2xFlip ? '2x Flip ON' : 'Standard'})
+                </span>
+                <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                  ₹{marginBufferInr.toLocaleString('en-IN')}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('guide')}
+                    className="ml-2 text-[11px] font-sans font-medium underline text-sky-600 dark:text-sky-400 hover:text-sky-500"
+                  >
+                    Planner &amp; Rules
+                  </button>
+                </p>
+              </div>
+            </section>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              {/* Left / Primary Anchor: Spot Chart */}
+              <div className="lg:col-span-8 flex flex-col gap-5">
+                <SpotChart
+                  candles1m={snapshot.sessionCandles}
+                  candles5m={snapshot.fiveMinCandles}
+                  redBar1m={snapshot.redBar1m}
+                  redBar5m={snapshot.redBar5m}
+                  alerts={snapshot.alerts}
+                  timeframe={chartTimeframe}
+                  onTimeframeChange={setChartTimeframe}
+                  isDark={isDark}
+                  runningBar={isUsingLiveBars ? liveFeed?.runningBar ?? null : null}
+                />
+
+                {/* Active Position Risk & Target Strip */}
+                {snapshot.activePosition && (
+                  <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-sans text-slate-600 dark:text-slate-400">Active Leg:</span>
+                      <span
+                        className={
+                          snapshot.activePosition.side === 'CE'
+                            ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                            : 'text-rose-700 dark:text-rose-400 font-semibold'
+                        }
+                      >
+                        {snapshot.activePosition.symbol}
+                      </span>
+                      <CopySymbolButton text={snapshot.activePosition.symbol} compact />
+                      <span className="text-slate-500 dark:text-slate-400">
+                        ({snapshot.activePosition.remainingLots} lots /{' '}
+                        {snapshot.activePosition.remainingLots * snapshot.activePosition.lotSize} qty)
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 text-slate-700 dark:text-slate-300">
+                      <span>Entry ₹{snapshot.activePosition.entryPrice.toFixed(2)}</span>
+                      <span>LTP ₹{snapshot.activePosition.currentLtp.toFixed(2)}</span>
+                      <span
+                        className={
+                          snapshot.activePosition.tslActive
+                            ? 'text-emerald-700 dark:text-emerald-300 font-semibold'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }
+                      >
+                        {snapshot.activePosition.tslActive
+                          ? `TSL ₹${snapshot.activePosition.stopLoss.toFixed(2)} (Peak ₹${snapshot.activePosition.peakLtp.toFixed(1)})`
+                          : snapshot.activePosition.t1Booked
+                          ? `Cost SL ₹${snapshot.activePosition.stopLoss.toFixed(2)}`
+                          : `SL ₹${snapshot.activePosition.stopLoss.toFixed(2)}`}
+                      </span>
+                      <span className="text-sky-600 dark:text-sky-400">
+                        T1 (1:2) ₹{snapshot.activePosition.target1.toFixed(2)}
+                      </span>
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {params.enableLastLotTsl !== false ? 'Trail Trigger (1:3)' : 'T2 (1:3)'} ₹{snapshot.activePosition.target2.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Dedicated Options Premium Candlestick Chart */}
+                <OptionChart
+                  selectedStrikes={snapshot.selectedStrikes}
+                  ceCandles={snapshot.ceCandles}
+                  peCandles={snapshot.peCandles}
+                  activePosition={snapshot.activePosition}
+                  closedTrades={displayedClosedTrades}
+                  alerts={snapshot.alerts}
+                  isDark={isDark}
+                />
+              </div>
+
+              {/* Right Column: Live AlertManager Feed */}
+              <aside className="lg:col-span-4 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg flex flex-col overflow-hidden max-h-[460px] lg:max-h-[760px]">
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
+                    Scanner Alert Feed
+                  </h2>
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {snapshot.alerts.length} events
+                  </span>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/70">
+                  {snapshot.alerts.map((alert) => {
+                    const titleColor =
+                      alert.category === 'SWEEP'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : alert.category === 'SIGNAL'
+                        ? alert.symbol?.endsWith('CE')
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                        : alert.category === 'TARGET'
+                        ? 'text-sky-700 dark:text-sky-400'
+                        : alert.category === 'LOCK'
+                        ? 'text-amber-800 dark:text-amber-200'
+                        : alert.category === 'EXIT'
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : 'text-slate-800 dark:text-slate-200';
+
+                    return (
+                      <div key={alert.id} className="p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className={`font-semibold ${titleColor}`}>{alert.title}</span>
+                          <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                            {alert.timeStr} IST
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{alert.detail}</p>
+
+                        {alert.symbol && (
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-[11px] font-mono text-slate-900 dark:text-slate-200 font-medium">
+                              {alert.symbol}
+                            </span>
+                            <CopySymbolButton text={alert.symbol} label="Copy Strike" compact />
+                          </div>
+                        )}
+
+                        {alert.entryPrice !== undefined && (
+                          <div className="pt-1 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            <span>Entry: ₹{alert.entryPrice.toFixed(2)}</span>
+                            <span className="text-rose-600 dark:text-rose-400">SL: ₹{alert.stopLoss?.toFixed(2)}</span>
+                            <span className="text-sky-600 dark:text-sky-400">T1 (1:2): ₹{alert.target1?.toFixed(2)}</span>
+                            <span className="text-emerald-600 dark:text-emerald-400">T2 (1:3): ₹{alert.target2?.toFixed(2)}</span>
+                            <span className="col-span-2 text-slate-500 dark:text-slate-400">
+                              Size: {alert.lots} lots ({alert.qty} qty)
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </aside>
+            </div>
+
+            {/* Compact Trade Journal Preview on Terminal */}
+            <TradeJournalPanel
+              trades={displayedClosedTrades}
+              totalRealizedPnl={displayedRealizedPnl}
+              lotSize={params.lotSize}
+              isLiveMode={isUsingLiveBars}
+            />
+          </div>
+        )}
+
+        {activeTab === 'chain' && (
+          <OptionChainPanel
+            rows={snapshot.optionChain}
+            spotClose={snapshot.spotClose}
+            selectedStrikes={snapshot.selectedStrikes}
+            optionChainSource={snapshot.optionChainSource}
+            indiaVix={snapshot.indiaVixUsed}
+            impliedIv={snapshot.impliedIvUsed}
+            remainingDteDays={snapshot.remainingDteDays}
+            customCeStrike={params.customCeStrike}
+            customPeStrike={params.customPeStrike}
+            onPinCeStrike={(strike) => setParams((p) => ({ ...p, customCeStrike: strike }))}
+            onPinPeStrike={(strike) => setParams((p) => ({ ...p, customPeStrike: strike }))}
+            onResetCustomStrikes={() =>
+              setParams((p) => ({ ...p, customCeStrike: null, customPeStrike: null }))
+            }
+          />
+        )}
+
+        {activeTab === 'journal' && (
+          <TradeJournalPanel
+            trades={displayedClosedTrades}
+            totalRealizedPnl={displayedRealizedPnl}
+            lotSize={params.lotSize}
+            isLiveMode={isUsingLiveBars}
+          />
+        )}
+
+        {activeTab === 'backtest' && <BacktestPanel params={params} isDark={isDark} />}
+
+        {activeTab === 'guide' && <StrategyGuidePanel params={params} />}
+
+        {activeTab === 'python' && <PythonSourcePanel />}
+      </main>
+    </div>
+  );
+}

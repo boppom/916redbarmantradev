@@ -1,0 +1,658 @@
+import express from 'express';
+import type { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { runOneYearBacktest } from './src/engine/backtestEngine';
+import { fetchOneYearHistoricalDays } from './src/engine/historicalFetcher';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PORT = 3000;
+
+export type RawBarTuple = [string, number, number, number, number, number];
+
+export interface LiveOptionRow {
+  strike: number;
+  ceSymbol: string;
+  ceLtp: number;
+  ceDelta: number;
+  peSymbol: string;
+  peLtp: number;
+  peDelta: number;
+}
+
+export interface LiveNiftyPayload {
+  ok: boolean;
+  source: string;
+  fetchedAtIst: string;
+  todayDateIst: string;
+  liveSpotPrice: number;
+  indiaVix: number | null;
+  impliedIvPct: number | null;
+  optionChainSource: 'FYERS_LIVE' | 'NSE_LIVE' | 'ESTIMATED_BS';
+  liveOptionChain: LiveOptionRow[] | null;
+  nseExpiryPrefix?: string | null;
+  nseLotSize?: number | null;
+  fyersError?: string;
+  lastTickIst: string;
+  lastClosedBarTime: string | null;
+  warmupBars: RawBarTuple[];
+  closedBars: RawBarTuple[];
+  runningBar: {
+    timeStr: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    tickTimeIst: string;
+  } | null;
+  error?: string;
+}
+
+interface IstParts {
+  dateStr: string; // YYYY-MM-DD
+  hhmm: string; // HH:MM
+  hhmmss: string; // HH:MM:SS
+  weekday: number; // 0=Sun..6=Sat
+  minsOfDay: number;
+}
+
+function getIstParts(date: Date = new Date()): IstParts {
+  const utcMs = date.getTime() + date.getTimezoneOffset() * 60_000;
+  const ist = new Date(utcMs + 330 * 60_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const y = ist.getFullYear();
+  const m = pad(ist.getMonth() + 1);
+  const d = pad(ist.getDate());
+  const hh = ist.getHours();
+  const mm = ist.getMinutes();
+  const ss = ist.getSeconds();
+  return {
+    dateStr: `${y}-${m}-${d}`,
+    hhmm: `${pad(hh)}:${pad(mm)}`,
+    hhmmss: `${pad(hh)}:${pad(mm)}:${pad(ss)}`,
+    weekday: ist.getDay(),
+    minsOfDay: hh * 60 + mm,
+  };
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function normCdf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y =
+    1 -
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t) *
+      Math.exp(-ax * ax);
+  return 0.5 * (1 + sign * y);
+}
+
+function getRemainingTradingDaysServer(ist: IstParts): number {
+  const marketOpen = 9 * 60 + 15;
+  const marketClose = 15 * 60 + 30;
+  const sessionMins = marketClose - marketOpen;
+  let daysToTue = (2 - ist.weekday + 7) % 7;
+  if (daysToTue === 0 && ist.minsOfDay >= marketClose) {
+    daysToTue = 7;
+  }
+  let remDays = 0;
+  if (ist.weekday >= 1 && ist.weekday <= 5) {
+    if (ist.minsOfDay <= marketOpen) {
+      remDays += 1.0;
+    } else if (ist.minsOfDay < marketClose) {
+      remDays += (marketClose - ist.minsOfDay) / sessionMins;
+    }
+  }
+  for (let offset = 1; offset <= daysToTue; offset++) {
+    const wd = (ist.weekday + offset) % 7;
+    if (wd >= 1 && wd <= 5) remDays += 1.0;
+  }
+  return Math.max(0.025, remDays);
+}
+
+function bsPriceDeltaServer(
+  spot: number,
+  strike: number,
+  optType: 'CE' | 'PE',
+  remDays: number,
+  ivPct: number
+): { price: number; delta: number } {
+  const T = Math.max(0.025, remDays) / 252.0;
+  const sqrtT = Math.sqrt(T);
+  const sigma = Math.max(0.05, Math.min(0.8, ivPct / 100));
+  const d1 = (Math.log(spot / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
+  const d2 = d1 - sigma * sqrtT;
+  if (optType === 'CE') {
+    return {
+      price: spot * normCdf(d1) - strike * normCdf(d2),
+      delta: round2(normCdf(d1)),
+    };
+  }
+  return {
+    price: strike * normCdf(-d2) - spot * normCdf(-d1),
+    delta: round2(normCdf(d1) - 1),
+  };
+}
+
+function solveAtmImpliedIv(
+  rows: Array<{ strike: number; ceLtp: number; peLtp: number }>,
+  spot: number,
+  remDays: number
+): number | null {
+  if (!rows.length || spot <= 0) return null;
+  const atmStrike = Math.round(spot / 50) * 50;
+  const atmRow =
+    rows.find((r) => r.strike === atmStrike) ??
+    [...rows].sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
+  if (!atmRow || atmRow.ceLtp <= 0 || atmRow.peLtp <= 0) return null;
+
+  const targetStraddle = atmRow.ceLtp + atmRow.peLtp;
+  let lo = 4;
+  let hi = 70;
+  for (let i = 0; i < 32; i++) {
+    const mid = (lo + hi) / 2;
+    const est =
+      bsPriceDeltaServer(spot, atmRow.strike, 'CE', remDays, mid).price +
+      bsPriceDeltaServer(spot, atmRow.strike, 'PE', remDays, mid).price;
+    if (est < targetStraddle) lo = mid;
+    else hi = mid;
+  }
+  return round2((lo + hi) / 2);
+}
+
+async function fetchYahooIndiaVix(): Promise<number | null> {
+  try {
+    const resp = await fetch(
+      'https://query1.finance.yahoo.com/v8/finance/chart/%5EINDIAVIX?interval=5m&range=1d',
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      chart?: {
+        result?: Array<{
+          meta?: { regularMarketPrice?: number };
+          indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+        }>;
+      };
+    };
+    const res = json.chart?.result?.[0];
+    const metaVix = res?.meta?.regularMarketPrice;
+    if (typeof metaVix === 'number' && metaVix > 0) {
+      return round2(metaVix);
+    }
+    const closes = res?.indicators?.quote?.[0]?.close ?? [];
+    for (let i = closes.length - 1; i >= 0; i--) {
+      const val = closes[i];
+      if (typeof val === 'number' && val > 0) return round2(val);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFyersOptionChain(): Promise<{
+  rows: LiveOptionRow[] | null;
+  vix: number | null;
+  error?: string;
+}> {
+  const clientId = process.env.FYERS_CLIENT_ID?.trim() ?? '';
+  const accessToken = process.env.FYERS_ACCESS_TOKEN?.trim() ?? '';
+  if (
+    !clientId ||
+    !accessToken ||
+    clientId.includes('PASTE_YOUR') ||
+    accessToken.includes('PASTE_YOUR')
+  ) {
+    return { rows: null, vix: null };
+  }
+
+  try {
+    const resp = await fetch(
+      'https://api-t1.fyers.in/data/options-chain-v3?symbol=NSE:NIFTY50-INDEX&strikecount=12',
+      {
+        headers: {
+          Authorization: `${clientId}:${accessToken}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    const json = (await resp.json()) as {
+      s?: string;
+      message?: string;
+      data?: {
+        indiavixData?: { ltp?: number };
+        optionsChain?: Array<{
+          symbol?: string;
+          strike_price?: number;
+          option_type?: string;
+          ltp?: number;
+          delta?: number;
+          greeks?: { delta?: number };
+        }>;
+      };
+    };
+
+    if (!resp.ok || json.s !== 'ok' || !json.data?.optionsChain) {
+      return {
+        rows: null,
+        vix: null,
+        error: json.message || `Fyers optionchain HTTP ${resp.status}`,
+      };
+    }
+
+    const byStrike = new Map<number, Partial<LiveOptionRow>>();
+    for (const item of json.data.optionsChain) {
+      const optType = item.option_type;
+      const strike = Number(item.strike_price);
+      if ((optType !== 'CE' && optType !== 'PE') || !Number.isFinite(strike) || strike <= 0) {
+        continue;
+      }
+      const cleanSymbol = (item.symbol ?? '').replace(/^NSE:/, '');
+      const ltp = round2(Number(item.ltp ?? 0));
+      const rawDelta = item.greeks?.delta ?? item.delta ?? 0;
+      const delta = round2(Number(rawDelta));
+      const existing = byStrike.get(strike) ?? { strike };
+
+      if (optType === 'CE') {
+        existing.ceSymbol = cleanSymbol;
+        existing.ceLtp = ltp;
+        existing.ceDelta = delta;
+      } else {
+        existing.peSymbol = cleanSymbol;
+        existing.peLtp = ltp;
+        existing.peDelta = delta;
+      }
+      byStrike.set(strike, existing);
+    }
+
+    const rows: LiveOptionRow[] = Array.from(byStrike.values())
+      .filter(
+        (r): r is LiveOptionRow =>
+          Boolean(r.strike && r.ceSymbol && r.peSymbol && r.ceLtp !== undefined && r.peLtp !== undefined)
+      )
+      .sort((a, b) => a.strike - b.strike);
+
+    const fyersVix =
+      typeof json.data.indiavixData?.ltp === 'number' && json.data.indiavixData.ltp > 0
+        ? round2(json.data.indiavixData.ltp)
+        : null;
+
+    return { rows: rows.length > 0 ? rows : null, vix: fyersVix };
+  } catch (err) {
+    return {
+      rows: null,
+      vix: null,
+      error: err instanceof Error ? err.message : 'Fyers option chain error',
+    };
+  }
+}
+
+async function fetchPublicNseOptionChain(): Promise<{
+  rows: Array<{
+    strike: number;
+    ceSymbol: string;
+    ceLtp: number;
+    peSymbol: string;
+    peLtp: number;
+  }>;
+  expiryPrefix: string | null;
+  lotSize: number | null;
+} | null> {
+  try {
+    const resp = await fetch(
+      'https://groww.in/v1/api/option_chain_service/v1/option_chain/nifty',
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      optionChain?: {
+        optionChains?: Array<{
+          strikePrice?: number;
+          callOption?: { growwContractId?: string; ltp?: number; marketLot?: number };
+          putOption?: { growwContractId?: string; ltp?: number; marketLot?: number };
+        }>;
+      };
+    };
+
+    const list = json.optionChain?.optionChains ?? [];
+    const parsed: Array<{
+      strike: number;
+      ceSymbol: string;
+      ceLtp: number;
+      peSymbol: string;
+      peLtp: number;
+    }> = [];
+    let detectedPrefix: string | null = null;
+    let detectedLotSize: number | null = null;
+
+    for (const item of list) {
+      const strike = Math.round(Number(item.strikePrice ?? 0) / 100);
+      const ce = item.callOption;
+      const pe = item.putOption;
+      if (
+        !strike ||
+        !ce?.growwContractId ||
+        !pe?.growwContractId ||
+        typeof ce.ltp !== 'number' ||
+        typeof pe.ltp !== 'number'
+      ) {
+        continue;
+      }
+      if (!detectedPrefix && ce.growwContractId.endsWith(`${strike}CE`)) {
+        detectedPrefix = ce.growwContractId.slice(0, -(String(strike).length + 2));
+      }
+      if (!detectedLotSize && typeof ce.marketLot === 'number' && ce.marketLot > 0) {
+        detectedLotSize = ce.marketLot;
+      }
+      parsed.push({
+        strike,
+        ceSymbol: ce.growwContractId,
+        ceLtp: round2(ce.ltp),
+        peSymbol: pe.growwContractId,
+        peLtp: round2(pe.ltp),
+      });
+    }
+
+    return parsed.length > 0
+      ? {
+          rows: parsed.sort((a, b) => a.strike - b.strike),
+          expiryPrefix: detectedPrefix,
+          lotSize: detectedLotSize,
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+let cachedPayload: { ts: number; data: LiveNiftyPayload } | null = null;
+
+async function fetchYahooLiveNifty(): Promise<LiveNiftyPayload> {
+  const nowMs = Date.now();
+  if (cachedPayload && nowMs - cachedPayload.ts < 4000) {
+    return cachedPayload.data;
+  }
+
+  const nowIst = getIstParts(new Date(nowMs));
+  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=5d';
+  const [resp, yahooVix, fyersChain, publicChain] = await Promise.all([
+    fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(7000),
+    }),
+    fetchYahooIndiaVix(),
+    fetchFyersOptionChain(),
+    fetchPublicNseOptionChain(),
+  ]);
+
+  if (!resp.ok) {
+    throw new Error(`Market feed returned HTTP ${resp.status}`);
+  }
+
+  const json = (await resp.json()) as {
+    chart?: {
+      result?: Array<{
+        meta?: { regularMarketPrice?: number; regularMarketTime?: number };
+        timestamp?: number[];
+        indicators?: {
+          quote?: Array<{
+            open?: Array<number | null>;
+            high?: Array<number | null>;
+            low?: Array<number | null>;
+            close?: Array<number | null>;
+            volume?: Array<number | null>;
+          }>;
+        };
+      }>;
+    };
+  };
+
+  const result = json.chart?.result?.[0];
+  if (!result || !result.timestamp || !result.indicators?.quote?.[0]) {
+    throw new Error('Market feed returned empty chart series');
+  }
+
+  const timestamps = result.timestamp;
+  const quote = result.indicators.quote[0];
+  const opens = quote.open ?? [];
+  const highs = quote.high ?? [];
+  const lows = quote.low ?? [];
+  const closes = quote.close ?? [];
+  const vols = quote.volume ?? [];
+
+  const prevBars: RawBarTuple[] = [];
+  const todayClosedMap = new Map<string, RawBarTuple>();
+  let runningBar: LiveNiftyPayload['runningBar'] = null;
+
+  const isIntradayLive =
+    nowIst.weekday >= 1 &&
+    nowIst.weekday <= 5 &&
+    nowIst.minsOfDay >= 9 * 60 + 15 &&
+    nowIst.minsOfDay <= 15 * 60 + 30;
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const o = opens[i];
+    const h = highs[i];
+    const l = lows[i];
+    const c = closes[i];
+    const v = vols[i] ?? 100000;
+    if (o == null || h == null || l == null || c == null) continue;
+
+    const barDate = new Date(timestamps[i] * 1000);
+    const barIst = getIstParts(barDate);
+    const tuple: RawBarTuple = [
+      barIst.hhmm,
+      round2(o),
+      round2(h),
+      round2(l),
+      round2(c),
+      Math.max(1000, Math.round(v)),
+    ];
+
+    if (barIst.dateStr < nowIst.dateStr) {
+      prevBars.push(tuple);
+    } else if (barIst.dateStr === nowIst.dateStr) {
+      if (barIst.hhmm < '09:15' || barIst.hhmm > '15:29') continue;
+
+      const isCurrentFormingMinute =
+        isIntradayLive && (barIst.hhmm >= nowIst.hhmm || !barIst.hhmmss.endsWith(':00'));
+
+      if (isCurrentFormingMinute) {
+        runningBar = {
+          timeStr: barIst.hhmm,
+          open: tuple[1],
+          high: tuple[2],
+          low: tuple[3],
+          close: tuple[4],
+          tickTimeIst: barIst.hhmmss,
+        };
+      } else {
+        todayClosedMap.set(barIst.hhmm, tuple);
+      }
+    }
+  }
+
+  const closedBars = Array.from(todayClosedMap.values()).sort((a, b) =>
+    a[0].localeCompare(b[0])
+  );
+  const warmupBars = prevBars.slice(-35);
+
+  const metaPrice = result.meta?.regularMarketPrice;
+  const metaTimeIst = result.meta?.regularMarketTime
+    ? getIstParts(new Date(result.meta.regularMarketTime * 1000)).hhmmss
+    : nowIst.hhmmss;
+
+  const fallbackSpot =
+    runningBar?.close ??
+    (closedBars.length > 0 ? closedBars[closedBars.length - 1][4] : undefined) ??
+    (warmupBars.length > 0 ? warmupBars[warmupBars.length - 1][4] : 25900);
+
+  const liveSpotPrice = round2(typeof metaPrice === 'number' ? metaPrice : fallbackSpot);
+  const remDays = getRemainingTradingDaysServer(nowIst);
+
+  let optionChainSource: 'FYERS_LIVE' | 'NSE_LIVE' | 'ESTIMATED_BS' = 'ESTIMATED_BS';
+  let liveOptionChain: LiveOptionRow[] | null = null;
+  let impliedIvPct: number | null = null;
+
+  if (fyersChain.rows && fyersChain.rows.length > 0) {
+    optionChainSource = 'FYERS_LIVE';
+    liveOptionChain = fyersChain.rows;
+    impliedIvPct = solveAtmImpliedIv(fyersChain.rows, liveSpotPrice, remDays);
+  } else if (publicChain && publicChain.rows.length > 0) {
+    optionChainSource = 'NSE_LIVE';
+    const atm = Math.round(liveSpotPrice / 50) * 50;
+    const nearby = publicChain.rows.filter((r) => r.strike >= atm - 450 && r.strike <= atm + 450);
+    const slice = nearby.length > 0 ? nearby : publicChain.rows.slice(0, 21);
+    impliedIvPct = solveAtmImpliedIv(slice, liveSpotPrice, remDays);
+    const deltaIv = impliedIvPct ?? fyersChain.vix ?? yahooVix ?? 12.0;
+    liveOptionChain = slice.map((r) => ({
+      strike: r.strike,
+      ceSymbol: r.ceSymbol,
+      ceLtp: r.ceLtp,
+      ceDelta: bsPriceDeltaServer(liveSpotPrice, r.strike, 'CE', remDays, deltaIv).delta,
+      peSymbol: r.peSymbol,
+      peLtp: r.peLtp,
+      peDelta: bsPriceDeltaServer(liveSpotPrice, r.strike, 'PE', remDays, deltaIv).delta,
+    }));
+  }
+
+  const payload: LiveNiftyPayload = {
+    ok: true,
+    source:
+      optionChainSource === 'FYERS_LIVE'
+        ? 'NSE Nifty 50 Live + Fyers Option Chain v3'
+        : optionChainSource === 'NSE_LIVE'
+        ? 'NSE Nifty 50 Live + Real-Time NSE Option Chain'
+        : 'NSE Nifty 50 Live (^NSEI 1-Min)',
+    fetchedAtIst: nowIst.hhmmss,
+    todayDateIst: nowIst.dateStr,
+    liveSpotPrice,
+    indiaVix: fyersChain.vix ?? yahooVix,
+    impliedIvPct,
+    optionChainSource,
+    liveOptionChain,
+    nseExpiryPrefix: publicChain?.expiryPrefix ?? null,
+    nseLotSize: publicChain?.lotSize ?? null,
+    ...(fyersChain.error ? { fyersError: fyersChain.error } : {}),
+    lastTickIst: metaTimeIst,
+    lastClosedBarTime: closedBars.length > 0 ? closedBars[closedBars.length - 1][0] : null,
+    warmupBars,
+    closedBars,
+    runningBar,
+  };
+
+  cachedPayload = { ts: nowMs, data: payload };
+  return payload;
+}
+
+async function startServer() {
+  const app = express();
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, timeIst: getIstParts().hhmmss });
+  });
+
+  app.get('/api/live-nifty', async (_req: Request, res: Response) => {
+    try {
+      const payload = await fetchYahooLiveNifty();
+      res.json(payload);
+    } catch (err) {
+      const nowIst = getIstParts();
+      const message = err instanceof Error ? err.message : 'Unable to fetch live Nifty 50 feed';
+      res.status(502).json({
+        ok: false,
+        source: 'NSE Nifty 50 Live (^NSEI 1-Min)',
+        fetchedAtIst: nowIst.hhmmss,
+        todayDateIst: nowIst.dateStr,
+        liveSpotPrice: 0,
+        indiaVix: null,
+        impliedIvPct: null,
+        optionChainSource: 'ESTIMATED_BS',
+        liveOptionChain: null,
+        lastTickIst: nowIst.hhmmss,
+        lastClosedBarTime: null,
+        warmupBars: [],
+        closedBars: [],
+        runningBar: null,
+        error: message,
+      });
+    }
+  });
+
+  app.get('/api/backtest-1y', async (req: Request, res: Response) => {
+    try {
+      const lots = Math.max(1, Math.min(50, Number(req.query.lots) || 3));
+      const lotSize = Math.max(1, Math.min(500, Number(req.query.lotSize) || 65));
+      const maxRiskPts = Math.max(5, Math.min(50, Number(req.query.maxRiskPts) || 15));
+      const enable2xFlip = req.query.enable2xFlip === 'true';
+      const enableLastLotTsl = req.query.enableLastLotTsl !== 'false';
+
+      const days = await fetchOneYearHistoricalDays();
+      const summary = runOneYearBacktest(days, {
+        lots,
+        lotSize,
+        maxRiskPts,
+        enable2xFlip,
+        enableLastLotTsl,
+      });
+      res.json({ ok: true, summary });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to compute 1-year backtest',
+      });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Production build not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Nifty 9:16 Server] Listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

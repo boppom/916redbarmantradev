@@ -1,0 +1,6 @@
+{
+  "name": "Nifty 9:16 Red Bar Mantra Scanner",
+  "description": "Modular algorithmic NSE Nifty 50 options scanner and interactive paper-trading workbench for the 9:16 Red Bar Mantra strategy with Trial mode and Fyers API v3 adapter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

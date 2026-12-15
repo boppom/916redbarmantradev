@@ -1,0 +1,1195 @@
+export interface Candle {
+  idx: number;
+  timeStr: string;
+  isSession: boolean; // false for prior-day warm-up bars, true for 09:15+
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  isClosed: boolean;
+  sma30: number;
+  sma31: number;
+}
+
+export interface FiveMinCandle {
+  timeStr: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  isClosed: boolean;
+}
+
+export interface RedBarReference {
+  timeframe: '1-MIN' | '5-MIN';
+  barTime: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  mid: number;
+}
+
+export interface OptionChainRow {
+  strike: number;
+  ceSymbol: string;
+  ceLtp: number;
+  ceDelta: number;
+  peSymbol: string;
+  peLtp: number;
+  peDelta: number;
+  isLockedCe: boolean;
+  isLockedPe: boolean;
+}
+
+export interface SelectedStrikes {
+  ceSymbol: string;
+  ceStrike: number;
+  ceEntryScanLtp: number;
+  peSymbol: string;
+  peStrike: number;
+  peEntryScanLtp: number;
+  lockedAtTime: string;
+}
+
+export interface ActivePosition {
+  tradeId: number;
+  side: 'CE' | 'PE';
+  symbol: string;
+  entryTime: string;
+  entryPrice: number;
+  currentLtp: number;
+  stopLoss: number;
+  target1: number;
+  target2: number;
+  lots: number;
+  lotSize: number;
+  remainingLots: number;
+  reason: string;
+  t1Booked: boolean;
+  tslActive: boolean;
+  peakLtp: number;
+  riskPts: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+}
+
+export interface ClosedTrade {
+  tradeId: number;
+  symbol: string;
+  side: 'CE' | 'PE';
+  lots: number;
+  qty: number;
+  entryTime: string;
+  entryPrice: number;
+  exitTime: string;
+  exitPrice: number;
+  stopLoss: number;
+  target1: number;
+  target2: number;
+  pnlPoints: number;
+  pnlInr: number;
+  exitReason: string;
+}
+
+export type AlertCategory = 'INFO' | 'LOCK' | 'STRIKE' | 'SIGNAL' | 'SWEEP' | 'TARGET' | 'EXIT';
+
+export interface StrategyAlert {
+  id: string;
+  timeStr: string;
+  category: AlertCategory;
+  title: string;
+  detail: string;
+  symbol?: string;
+  entryPrice?: number;
+  stopLoss?: number;
+  target1?: number;
+  target2?: number;
+  lots?: number;
+  qty?: number;
+}
+
+export interface LiveChainRow {
+  strike: number;
+  ceSymbol: string;
+  ceLtp: number;
+  ceDelta: number;
+  peSymbol: string;
+  peLtp: number;
+  peDelta: number;
+}
+
+export type FyersChainRow = LiveChainRow;
+
+export type OptionChainSourceType = 'FYERS_LIVE' | 'NSE_LIVE' | 'ESTIMATED_BS';
+
+export interface LiveChainOverride {
+  indiaVix?: number | null;
+  impliedIvPct?: number | null;
+  optionChainSource?: OptionChainSourceType;
+  liveRows?: LiveChainRow[] | null;
+  fyersRows?: LiveChainRow[] | null;
+  todayDateIst?: string;
+  recordedMinuteQuotes?: Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
+}
+
+export interface StrategyParams {
+  expiryPrefix: string;
+  lotSize: number;
+  lots: number;
+  maxRiskPts: number;
+  enable2xFlip: boolean;
+  enableLastLotTsl?: boolean;
+  customCeStrike?: number | null;
+  customPeStrike?: number | null;
+}
+
+export interface OptionCandle {
+  timeStr: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface SimulationSnapshot {
+  stepIndex: number; // 0 = before 09:15, 1..31 = 09:15..09:45
+  totalSessionBars: number;
+  currentTimeStr: string;
+  spotClose: number;
+  sma30: number;
+  sma31: number;
+  sessionCandles: Candle[];
+  fiveMinCandles: FiveMinCandle[];
+  redBar1m: RedBarReference | null;
+  redBar5m: RedBarReference | null;
+  selectedStrikes: SelectedStrikes | null;
+  optionChain: OptionChainRow[];
+  optionChainSource: OptionChainSourceType;
+  indiaVixUsed: number;
+  impliedIvUsed: number;
+  remainingDteDays: number;
+  activePosition: ActivePosition | null;
+  closedTrades: ClosedTrade[];
+  alerts: StrategyAlert[];
+  totalRealizedPnl: number;
+  totalUnrealizedPnl: number;
+  ceLiveLtp: number | null;
+  peLiveLtp: number | null;
+  ceCandles: OptionCandle[];
+  peCandles: OptionCandle[];
+}
+
+const SESSION_BARS_RAW: Array<[string, number, number, number, number, number]> = [
+  ['09:15', 25920.0, 25965.0, 25895.0, 25910.0, 245000],
+  ['09:16', 25912.0, 25942.0, 25905.0, 25938.0, 182000],
+  ['09:17', 25939.0, 25954.0, 25916.0, 25922.0, 174000],
+  ['09:18', 25922.5, 25936.0, 25917.5, 25929.0, 132000],
+  ['09:19', 25929.0, 25944.0, 25921.0, 25932.0, 128000],
+  ['09:20', 25932.0, 25948.0, 25920.0, 25924.0, 141000],
+  ['09:21', 25923.5, 25926.0, 25905.0, 25908.5, 198000],
+  ['09:22', 25908.5, 25914.0, 25899.0, 25904.0, 186000],
+  ['09:23', 25904.0, 25915.0, 25901.5, 25912.0, 165000],
+  ['09:24', 25912.0, 25928.0, 25910.0, 25922.0, 158000],
+  ['09:25', 25922.5, 25944.0, 25921.0, 25941.0, 212000],
+  ['09:26', 25941.0, 25953.0, 25936.0, 25951.5, 179000],
+  ['09:27', 25951.5, 25967.0, 25949.0, 25962.0, 226000],
+  ['09:28', 25962.0, 25974.0, 25957.0, 25970.5, 194000],
+  ['09:29', 25970.5, 25982.0, 25965.0, 25978.0, 181000],
+  ['09:30', 25978.0, 25989.0, 25972.0, 25984.5, 175000],
+  ['09:31', 25984.5, 25995.0, 25979.0, 25991.0, 169000],
+  ['09:32', 25991.0, 25998.0, 25983.0, 25986.0, 152000],
+  ['09:33', 25986.0, 26002.0, 25984.5, 25999.0, 177000],
+  ['09:34', 25999.0, 26014.0, 25996.0, 26010.5, 204000],
+  ['09:35', 26010.5, 26022.0, 26005.0, 26018.0, 191000],
+  ['09:36', 26018.0, 26026.0, 26011.0, 26023.0, 168000],
+  ['09:37', 26023.0, 26034.0, 26019.0, 26031.5, 184000],
+  ['09:38', 26031.5, 26045.0, 26028.0, 26041.0, 210000],
+  ['09:39', 26041.0, 26052.0, 26037.0, 26048.5, 198000],
+  ['09:40', 26048.5, 26056.0, 26041.0, 26044.0, 156000],
+  ['09:41', 26044.0, 26051.0, 26038.0, 26047.0, 144000],
+  ['09:42', 26047.0, 26055.0, 26042.0, 26052.0, 149000],
+  ['09:43', 26052.0, 26059.0, 26046.0, 26055.5, 151000],
+  ['09:44', 26055.5, 26063.0, 26049.0, 26058.0, 162000],
+  ['09:45', 26058.0, 26065.0, 26051.0, 26060.5, 155000],
+];
+
+export const TOTAL_SESSION_BARS = SESSION_BARS_RAW.length;
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export type RawBarTuple = [string, number, number, number, number, number];
+
+export function buildFullDataset(
+  customBars?: RawBarTuple[],
+  warmupBars?: RawBarTuple[]
+): { candles: Candle[]; warmupCount: number } {
+  const rawBars: Array<{
+    timeStr: string;
+    isSession: boolean;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }> = [];
+
+  if (warmupBars && warmupBars.length > 0) {
+    for (const [timeStr, open, high, low, close, volume] of warmupBars) {
+      rawBars.push({
+        timeStr,
+        isSession: false,
+        open,
+        high,
+        low,
+        close,
+        volume,
+      });
+    }
+  } else {
+    // 35 prior-session warm-up candles so SMA-30 and SMA-31 are active at 09:15
+    let price = customBars && customBars.length > 0 ? customBars[0][1] - 15 : 25905.0;
+    for (let i = 0; i < 35; i++) {
+      const mins = 55 + i;
+      const hh = 14 + Math.floor(mins / 60);
+      const mm = mins % 60;
+      const tStr = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      const delta = round2(Math.sin(i * 0.35) * 3.5 + 0.45);
+      const o = round2(price);
+      const c = round2(price + delta);
+      const h = round2(Math.max(o, c) + 4.5);
+      const l = round2(Math.min(o, c) - 4.0);
+      rawBars.push({
+        timeStr: tStr,
+        isSession: false,
+        open: o,
+        high: h,
+        low: l,
+        close: c,
+        volume: 95000 + i * 400,
+      });
+      price = c;
+    }
+  }
+
+  const warmupCount = rawBars.length;
+  const activeBars = customBars && customBars.length > 0 ? customBars : SESSION_BARS_RAW;
+  for (const [timeStr, open, high, low, close, volume] of activeBars) {
+    rawBars.push({
+      timeStr,
+      isSession: true,
+      open,
+      high,
+      low,
+      close,
+      volume,
+    });
+  }
+
+  const candles = rawBars.map((bar, idx) => {
+    const start30 = Math.max(0, idx - 29);
+    const slice30 = rawBars.slice(start30, idx + 1);
+    const sma30 = round2(slice30.reduce((acc, b) => acc + b.close, 0) / slice30.length);
+
+    const start31 = Math.max(0, idx - 30);
+    const slice31 = rawBars.slice(start31, idx + 1);
+    const sma31 = round2(slice31.reduce((acc, b) => acc + b.close, 0) / slice31.length);
+
+    return {
+      idx,
+      ...bar,
+      isClosed: true,
+      sma30,
+      sma31,
+    };
+  });
+
+  return { candles, warmupCount };
+}
+
+function normCdf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y =
+    1 -
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t) *
+      Math.exp(-ax * ax);
+  return 0.5 * (1 + sign * y);
+}
+
+export function getRemainingTradingDaysToTuesdayExpiry(
+  timeStr: string = '09:30',
+  todayDateIst?: string
+): number {
+  let refIst: Date;
+  if (todayDateIst && /^\d{4}-\d{2}-\d{2}$/.test(todayDateIst)) {
+    const [y, m, d] = todayDateIst.split('-').map(Number);
+    refIst = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  } else {
+    const now = new Date();
+    const utcMs = now.getTime() + now.getTimezoneOffset() * 60_000;
+    refIst = new Date(utcMs + 330 * 60_000);
+  }
+
+  const istDay = todayDateIst ? refIst.getUTCDay() : refIst.getDay();
+  const [hh, mm] = timeStr.split(':').map((n) => Number(n) || 0);
+  const minsOfDay = hh * 60 + mm;
+
+  const marketOpen = 9 * 60 + 15;
+  const marketClose = 15 * 60 + 30;
+  const sessionMins = marketClose - marketOpen; // 375 mins
+
+  let daysToTue = (2 - istDay + 7) % 7; // Tuesday = 2
+  if (daysToTue === 0 && minsOfDay >= marketClose) {
+    daysToTue = 7;
+  }
+
+  // Remaining fraction of today's trading session
+  let remainingDays = 0;
+  if (istDay >= 1 && istDay <= 5) {
+    if (minsOfDay <= marketOpen) {
+      remainingDays += 1.0;
+    } else if (minsOfDay < marketClose) {
+      remainingDays += (marketClose - minsOfDay) / sessionMins;
+    }
+  }
+
+  // Add full weekday trading sessions strictly between tomorrow and expiry Tuesday (inclusive)
+  for (let offset = 1; offset <= daysToTue; offset++) {
+    const wd = (istDay + offset) % 7;
+    if (wd >= 1 && wd <= 5) {
+      remainingDays += 1.0;
+    }
+  }
+
+  return Math.max(0.025, Math.round(remainingDays * 1000) / 1000);
+}
+
+export function blackScholesOptionGreeks(
+  spot: number,
+  strike: number,
+  optType: 'CE' | 'PE',
+  remainingTradingDays: number,
+  effectiveIvPct: number
+): { price: number; delta: number } {
+  const T = Math.max(0.025, remainingTradingDays) / 252.0;
+  const sqrtT = Math.sqrt(T);
+  const baseIv = Math.max(0.05, Math.min(0.8, effectiveIvPct / 100));
+  // Mild OTM skew/smile matching real NSE weekly index options
+  const relDist = Math.abs(spot - strike) / Math.max(1, spot);
+  const sigma = baseIv * (1 + Math.min(0.22, relDist * 6.5));
+
+  const d1 = (Math.log(spot / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
+  const d2 = d1 - sigma * sqrtT;
+
+  if (optType === 'CE') {
+    const price = spot * normCdf(d1) - strike * normCdf(d2);
+    const delta = normCdf(d1);
+    return { price: round2(Math.max(0.5, price)), delta: round2(delta) };
+  }
+  const price = strike * normCdf(-d2) - spot * normCdf(-d1);
+  const delta = normCdf(d1) - 1;
+  return { price: round2(Math.max(0.5, price)), delta: round2(delta) };
+}
+
+export function syntheticOptionLtp(
+  spot: number,
+  strike: number,
+  optType: 'CE' | 'PE',
+  timeStr: string = '09:30',
+  effectiveIvPct: number = 12.0,
+  todayDateIst?: string
+): number {
+  const dteDays = getRemainingTradingDaysToTuesdayExpiry(timeStr, todayDateIst);
+  return blackScholesOptionGreeks(spot, strike, optType, dteDays, effectiveIvPct).price;
+}
+
+function parseStrikeFromSymbol(symbol: string, expiryPrefix: string): { strike: number; side: 'CE' | 'PE' } {
+  const side: 'CE' | 'PE' = symbol.endsWith('CE') ? 'CE' : 'PE';
+  const prefixMatch = symbol.startsWith(expiryPrefix)
+    ? symbol.slice(expiryPrefix.length, -2)
+    : symbol.replace(/^[A-Z]+?\d{2}(?:[A-Z]{3}|[1-9OND]\d{2})/, '').slice(0, -2);
+  const digits = prefixMatch.replace(/\D/g, '');
+  return { strike: Number(digits), side };
+}
+
+function buildOptionChain(
+  spot: number,
+  expiryPrefix: string,
+  selected: SelectedStrikes | null,
+  timeStr: string,
+  effectiveIvPct: number,
+  todayDateIst?: string,
+  liveRows?: LiveChainRow[] | null
+): OptionChainRow[] {
+  if (liveRows && liveRows.length > 0) {
+    return liveRows.map((row) => ({
+      strike: row.strike,
+      ceSymbol: row.ceSymbol,
+      ceLtp: row.ceLtp,
+      ceDelta: row.ceDelta,
+      peSymbol: row.peSymbol,
+      peLtp: row.peLtp,
+      peDelta: row.peDelta,
+      isLockedCe: selected?.ceStrike === row.strike || selected?.ceSymbol === row.ceSymbol,
+      isLockedPe: selected?.peStrike === row.strike || selected?.peSymbol === row.peSymbol,
+    }));
+  }
+
+  const atm = Math.round(spot / 50) * 50;
+  const dteDays = getRemainingTradingDaysToTuesdayExpiry(timeStr, todayDateIst);
+  const rows: OptionChainRow[] = [];
+  for (let strike = atm - 400; strike <= atm + 400; strike += 50) {
+    const ceSymbol = `${expiryPrefix}${strike}CE`;
+    const peSymbol = `${expiryPrefix}${strike}PE`;
+    const ceGreeks = blackScholesOptionGreeks(spot, strike, 'CE', dteDays, effectiveIvPct);
+    const peGreeks = blackScholesOptionGreeks(spot, strike, 'PE', dteDays, effectiveIvPct);
+    rows.push({
+      strike,
+      ceSymbol,
+      ceLtp: ceGreeks.price,
+      ceDelta: ceGreeks.delta,
+      peSymbol,
+      peLtp: peGreeks.price,
+      peDelta: peGreeks.delta,
+      isLockedCe: selected?.ceStrike === strike || selected?.ceSymbol === ceSymbol,
+      isLockedPe: selected?.peStrike === strike || selected?.peSymbol === peSymbol,
+    });
+  }
+  return rows;
+}
+
+function buildFiveMinCandles(sessionCandles: Candle[]): FiveMinCandle[] {
+  const buckets = new Map<string, Candle[]>();
+  for (const c of sessionCandles) {
+    const [hh, mm] = c.timeStr.split(':').map(Number);
+    const bucketMin = Math.floor(mm / 5) * 5;
+    const bucketStr = `${String(hh).padStart(2, '0')}:${String(bucketMin).padStart(2, '0')}`;
+    const arr = buckets.get(bucketStr) ?? [];
+    arr.push(c);
+    buckets.set(bucketStr, arr);
+  }
+  const result: FiveMinCandle[] = [];
+  for (const [timeStr, bars] of buckets.entries()) {
+    result.push({
+      timeStr,
+      open: bars[0].open,
+      high: Math.max(...bars.map((b) => b.high)),
+      low: Math.min(...bars.map((b) => b.low)),
+      close: bars[bars.length - 1].close,
+      volume: bars.reduce((acc, b) => acc + b.volume, 0),
+      isClosed: bars.length >= 5,
+    });
+  }
+  return result;
+}
+
+export function runSimulationUpToStep(
+  stepIndex: number,
+  params: StrategyParams,
+  customBars?: RawBarTuple[],
+  warmupBars?: RawBarTuple[],
+  isLiveFeed: boolean = false,
+  runningSpotPrice?: number,
+  liveChainOverride?: LiveChainOverride
+): SimulationSnapshot {
+  const indiaVixUsed =
+    typeof liveChainOverride?.indiaVix === 'number' && liveChainOverride.indiaVix > 0
+      ? liveChainOverride.indiaVix
+      : 13.5;
+  const impliedIvUsed =
+    typeof liveChainOverride?.impliedIvPct === 'number' && liveChainOverride.impliedIvPct > 0
+      ? liveChainOverride.impliedIvPct
+      : indiaVixUsed;
+  const liveRows = liveChainOverride?.liveRows ?? liveChainOverride?.fyersRows ?? null;
+  const todayDateIst = liveChainOverride?.todayDateIst;
+  const optionChainSource: OptionChainSourceType =
+    liveRows && liveRows.length > 0
+      ? liveChainOverride?.optionChainSource ?? 'NSE_LIVE'
+      : 'ESTIMATED_BS';
+
+  const { candles: allCandles, warmupCount } = buildFullDataset(customBars, warmupBars);
+  const sessionAll = allCandles.slice(warmupCount);
+  const clampedStep = Math.max(1, Math.min(stepIndex, sessionAll.length));
+  const visibleSession = sessionAll.slice(0, clampedStep);
+
+  let redBar1m: RedBarReference | null = null;
+  let redBar5m: RedBarReference | null = null;
+  let selectedStrikes: SelectedStrikes | null = null;
+
+  let brokeLowPreviously = false;
+  let brokeHighPreviously = false;
+  let sweepAlertFired = false;
+  let peArmed = true;
+  let ceArmed = true;
+
+  let activePos: ActivePosition | null = null;
+  const closedTrades: ClosedTrade[] = [];
+  const alerts: StrategyAlert[] = [];
+  let tradeCounter = 0;
+
+  const getLiveChainQuote = (strike: number, side: 'CE' | 'PE'): number | null => {
+    if (!liveRows) return null;
+    const match = liveRows.find((r) => r.strike === strike);
+    if (!match) return null;
+    return side === 'CE' ? match.ceLtp : match.peLtp;
+  };
+
+  const recordedQuotes = liveChainOverride?.recordedMinuteQuotes;
+  const getOptLtp = (sym: string, spotPrice: number, timeStr: string, useLiveChain = false): number => {
+    const { strike, side } = parseStrikeFromSymbol(sym, params.expiryPrefix);
+    if (useLiveChain) {
+      const liveLtp = getLiveChainQuote(strike, side);
+      if (liveLtp !== null && liveLtp > 0) return liveLtp;
+    }
+    const recorded = recordedQuotes?.[timeStr]?.[strike];
+    if (recorded) {
+      const recVal = side === 'CE' ? recorded.ceLtp : recorded.peLtp;
+      if (recVal > 0) return recVal;
+    }
+    return syntheticOptionLtp(spotPrice, strike, side, timeStr, impliedIvUsed, todayDateIst);
+  };
+
+  const getOptBarLow = (sym: string, spotBar: Candle): number => {
+    const { strike, side } = parseStrikeFromSymbol(sym, params.expiryPrefix);
+    return Math.min(
+      syntheticOptionLtp(spotBar.high, strike, side, spotBar.timeStr, impliedIvUsed, todayDateIst),
+      syntheticOptionLtp(spotBar.low, strike, side, spotBar.timeStr, impliedIvUsed, todayDateIst)
+    );
+  };
+
+  const logTrade = (
+    pos: ActivePosition,
+    exitTime: string,
+    exitPrice: number,
+    lotsClosed: number,
+    exitReason: string
+  ) => {
+    const qty = lotsClosed * pos.lotSize;
+    const pnlPoints = round2(exitPrice - pos.entryPrice);
+    const pnlInr = round2(pnlPoints * qty);
+    pos.realizedPnl = round2(pos.realizedPnl + pnlInr);
+    closedTrades.push({
+      tradeId: pos.tradeId,
+      symbol: pos.symbol,
+      side: pos.side,
+      lots: lotsClosed,
+      qty,
+      entryTime: pos.entryTime,
+      entryPrice: pos.entryPrice,
+      exitTime,
+      exitPrice,
+      stopLoss: pos.stopLoss,
+      target1: pos.target1,
+      target2: pos.target2,
+      pnlPoints,
+      pnlInr,
+      exitReason,
+    });
+  };
+
+  const openPosition = (
+    side: 'CE' | 'PE',
+    symbol: string,
+    bar: Candle,
+    reason: string,
+    title: string,
+    category: AlertCategory,
+    lotsOverride?: number,
+    useLiveChain: boolean = false
+  ): ActivePosition => {
+    const entryLtp = getOptLtp(symbol, bar.close, bar.timeStr, useLiveChain);
+    const optLow = getOptBarLow(symbol, bar);
+    let risk = params.maxRiskPts;
+    let stopLoss: number;
+
+    if (entryLtp - optLow >= 12 && entryLtp - optLow <= params.maxRiskPts) {
+      stopLoss = round2(optLow);
+      risk = round2(entryLtp - stopLoss);
+    } else {
+      stopLoss = round2(Math.max(1, entryLtp - risk));
+    }
+
+    const target1 = round2(entryLtp + risk * 2);
+    const target2 = round2(entryLtp + risk * 3);
+    const lots = lotsOverride ?? params.lots;
+
+    tradeCounter += 1;
+    const pos: ActivePosition = {
+      tradeId: tradeCounter,
+      side,
+      symbol,
+      entryTime: bar.timeStr,
+      entryPrice: entryLtp,
+      currentLtp: entryLtp,
+      stopLoss,
+      target1,
+      target2,
+      lots,
+      lotSize: params.lotSize,
+      remainingLots: lots,
+      reason,
+      t1Booked: false,
+      tslActive: false,
+      peakLtp: entryLtp,
+      riskPts: risk,
+      realizedPnl: 0,
+      unrealizedPnl: 0,
+    };
+
+    alerts.unshift({
+      id: `${bar.timeStr}-${category}-${tradeCounter}`,
+      timeStr: bar.timeStr,
+      category,
+      title,
+      detail: reason,
+      symbol,
+      entryPrice: entryLtp,
+      stopLoss,
+      target1,
+      target2,
+      lots,
+      qty: lots * params.lotSize,
+    });
+    return pos;
+  };
+
+  // Process each closed candle sequentially
+  for (let i = 0; i < visibleSession.length; i++) {
+    const bar = visibleSession[i];
+    const isLatestLiveBar = isLiveFeed && i === visibleSession.length - 1;
+
+    // Check 5-min First Red Bar on closed 5-min bars >= 09:20
+    if (!redBar5m) {
+      const fiveBars = buildFiveMinCandles(visibleSession.slice(0, i + 1));
+      const candidate = fiveBars.find(
+        (fb) => fb.timeStr >= '09:20' && fb.isClosed && fb.close < fb.open
+      );
+      if (candidate) {
+        redBar5m = {
+          timeframe: '5-MIN',
+          barTime: candidate.timeStr,
+          open: candidate.open,
+          high: candidate.high,
+          low: candidate.low,
+          close: candidate.close,
+          mid: round2((candidate.high + candidate.low) / 2),
+        };
+        alerts.unshift({
+          id: `${bar.timeStr}-5M-LOCK`,
+          timeStr: bar.timeStr,
+          category: 'LOCK',
+          title: `5-Min First Red Bar Locked (${candidate.timeStr})`,
+          detail: `Control Zone High ${redBar5m.high.toFixed(2)} / Mid ${redBar5m.mid.toFixed(2)} / Low ${redBar5m.low.toFixed(2)}`,
+        });
+      }
+    }
+
+    // Rule 1: Strictly ignore 09:15 candle
+    if (bar.timeStr === '09:15') {
+      alerts.unshift({
+        id: '09:15-IGNORE',
+        timeStr: '09:15',
+        category: 'INFO',
+        title: '09:15 Market Open Filter',
+        detail: `Ignored opening candle (O:${bar.open.toFixed(1)} H:${bar.high.toFixed(1)} L:${bar.low.toFixed(1)} C:${bar.close.toFixed(1)}). Scanning starts at 09:16.`,
+      });
+      continue;
+    }
+
+    // Rule 2 & 3: First Red Bar Detection + ₹40 Strike Selection
+    if (!redBar1m) {
+      if (bar.close < bar.open) {
+        redBar1m = {
+          timeframe: '1-MIN',
+          barTime: bar.timeStr,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          mid: round2((bar.high + bar.low) / 2),
+        };
+        alerts.unshift({
+          id: `${bar.timeStr}-1M-LOCK`,
+          timeStr: bar.timeStr,
+          category: 'LOCK',
+          title: `1-Min First Red Bar Locked (${bar.timeStr})`,
+          detail: `High ${redBar1m.high.toFixed(2)} · Mid ${redBar1m.mid.toFixed(2)} · Low ${redBar1m.low.toFixed(2)}`,
+        });
+
+        // Build chain at First Red Bar close (uses live NSE quotes if locking live right now, else IV-calibrated historical BS)
+        const chain = buildOptionChain(
+          bar.close,
+          params.expiryPrefix,
+          null,
+          bar.timeStr,
+          impliedIvUsed,
+          todayDateIst,
+          isLatestLiveBar ? liveRows : null
+        );
+        const pickBest = (type: 'CE' | 'PE') => {
+          const customStrike = type === 'CE' ? params.customCeStrike : params.customPeStrike;
+          if (typeof customStrike === 'number' && customStrike > 0) {
+            const customRow = chain.find((r) => r.strike === customStrike);
+            if (customRow) return customRow;
+            const sym = `${params.expiryPrefix}${customStrike}${type}`;
+            const ltp = syntheticOptionLtp(
+              bar.close,
+              customStrike,
+              type,
+              bar.timeStr,
+              impliedIvUsed,
+              todayDateIst
+            );
+            return {
+              strike: customStrike,
+              ceSymbol: sym,
+              ceLtp: ltp,
+              ceDelta: 0.35,
+              peSymbol: sym,
+              peLtp: ltp,
+              peDelta: -0.35,
+              isLockedCe: false,
+              isLockedPe: false,
+            };
+          }
+          const filtered = chain.filter((r) => {
+            const ltp = type === 'CE' ? r.ceLtp : r.peLtp;
+            return ltp >= 25 && ltp <= 50;
+          });
+          const pool = filtered.length > 0 ? filtered : chain;
+          return [...pool].sort((a, b) => {
+            const la = type === 'CE' ? a.ceLtp : a.peLtp;
+            const lb = type === 'CE' ? b.ceLtp : b.peLtp;
+            return Math.abs(la - 40) - Math.abs(lb - 40);
+          })[0];
+        };
+
+        const bestCe = pickBest('CE');
+        const bestPe = pickBest('PE');
+        selectedStrikes = {
+          ceSymbol: bestCe.ceSymbol,
+          ceStrike: bestCe.strike,
+          ceEntryScanLtp: bestCe.ceLtp,
+          peSymbol: bestPe.peSymbol,
+          peStrike: bestPe.strike,
+          peEntryScanLtp: bestPe.peLtp,
+          lockedAtTime: bar.timeStr,
+        };
+        const isCustom = Boolean(params.customCeStrike || params.customPeStrike);
+        alerts.unshift({
+          id: `${bar.timeStr}-STRIKE-LOCK`,
+          timeStr: bar.timeStr,
+          category: 'STRIKE',
+          title: isCustom
+            ? 'Custom Broker Strikes Pinned'
+            : optionChainSource === 'FYERS_LIVE'
+            ? `₹40 Strikes Selected (Fyers IV ${impliedIvUsed.toFixed(1)}%)`
+            : `₹40 Strikes Selected (Live IV ${impliedIvUsed.toFixed(1)}%)`,
+          detail: `${selectedStrikes.ceSymbol} @ ₹${selectedStrikes.ceEntryScanLtp.toFixed(2)}  ·  ${selectedStrikes.peSymbol} @ ₹${selectedStrikes.peEntryScanLtp.toFixed(2)}`,
+        });
+      } else {
+        alerts.unshift({
+          id: `${bar.timeStr}-SCAN`,
+          timeStr: bar.timeStr,
+          category: 'INFO',
+          title: `Green Candle at ${bar.timeStr} — Continuing Scan`,
+          detail: `Close ${bar.close.toFixed(2)} >= Open ${bar.open.toFixed(2)}. Waiting for first Red Bar (Close < Open).`,
+        });
+      }
+      continue;
+    }
+
+    // Manage active position SL / T1 / T2 / Last-Lot Profit-Lock TSL
+    let closedThisBar = false;
+    const useLastLotTsl = params.enableLastLotTsl !== false;
+    if (activePos) {
+      const ltp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, isLatestLiveBar);
+      activePos.currentLtp = ltp;
+      activePos.peakLtp = Math.max(activePos.peakLtp, ltp);
+      activePos.unrealizedPnl = round2(
+        (ltp - activePos.entryPrice) * activePos.remainingLots * activePos.lotSize
+      );
+
+      if (ltp <= activePos.stopLoss) {
+        const exitReason = activePos.tslActive
+          ? 'Last-Lot Profit-Lock TSL Hit'
+          : activePos.t1Booked
+          ? 'Breakeven Cost SL Hit'
+          : 'Stop-Loss Hit';
+        const exitTitle = activePos.tslActive
+          ? `Trailing SL Hit (Profit Locked): ${activePos.symbol}`
+          : activePos.t1Booked
+          ? `Cost SL Exit: ${activePos.symbol}`
+          : `Stop-Loss Hit: ${activePos.symbol}`;
+        logTrade(activePos, bar.timeStr, activePos.stopLoss, activePos.remainingLots, exitReason);
+        alerts.unshift({
+          id: `${bar.timeStr}-SL`,
+          timeStr: bar.timeStr,
+          category: activePos.tslActive ? 'TARGET' : 'EXIT',
+          title: exitTitle,
+          detail: `Exited ${activePos.remainingLots} lots @ ₹${activePos.stopLoss.toFixed(2)} (${exitReason})`,
+          symbol: activePos.symbol,
+        });
+        activePos = null;
+        closedThisBar = true;
+      } else {
+        if (!activePos.t1Booked && ltp >= activePos.target1) {
+          const bookLots =
+            activePos.remainingLots > 1
+              ? Math.max(1, activePos.remainingLots - 1)
+              : useLastLotTsl
+              ? 0
+              : activePos.remainingLots;
+          if (bookLots > 0) {
+            logTrade(
+              activePos,
+              bar.timeStr,
+              activePos.target1,
+              bookLots,
+              'Target 1 (1:2 RR) Partial Book'
+            );
+            activePos.remainingLots -= bookLots;
+          }
+          activePos.t1Booked = true;
+          activePos.stopLoss = activePos.entryPrice; // Move runner SL to Cost (Breakeven)
+          alerts.unshift({
+            id: `${bar.timeStr}-T1`,
+            timeStr: bar.timeStr,
+            category: 'TARGET',
+            title: `Target 1 (1:2 RR) Achieved: ${activePos.symbol}`,
+            detail:
+              bookLots > 0
+                ? `Booked ${bookLots} lots @ ₹${activePos.target1.toFixed(2)}. Trailing ${activePos.remainingLots} runner lot at cost SL ₹${activePos.stopLoss.toFixed(2)}.`
+                : `1:2 RR reached @ ₹${activePos.target1.toFixed(2)}. Moved 1 runner lot SL to cost ₹${activePos.stopLoss.toFixed(2)}.`,
+            symbol: activePos.symbol,
+          });
+          if (activePos.remainingLots === 0) {
+            activePos = null;
+            closedThisBar = true;
+          }
+        }
+
+        if (activePos && activePos.remainingLots > 0) {
+          if (useLastLotTsl) {
+            if (!activePos.tslActive && ltp >= activePos.target2) {
+              activePos.tslActive = true;
+              const tslGap = Math.max(4, round2(activePos.riskPts * 0.45));
+              const profitFloor = round2(
+                activePos.entryPrice + (activePos.peakLtp - activePos.entryPrice) * 0.72
+              );
+              activePos.stopLoss = round2(
+                Math.max(activePos.stopLoss, activePos.target1, activePos.peakLtp - tslGap, profitFloor)
+              );
+              alerts.unshift({
+                id: `${bar.timeStr}-T2-TSL`,
+                timeStr: bar.timeStr,
+                category: 'TARGET',
+                title: `Target 2 (1:3 RR) Hit — TSL Trailing Runner: ${activePos.symbol}`,
+                detail: `LTP ₹${ltp.toFixed(2)} crossed 1:3 (₹${activePos.target2.toFixed(2)}). Keeping last ${activePos.remainingLots} lot open with Profit-Lock TSL at ₹${activePos.stopLoss.toFixed(2)}.`,
+                symbol: activePos.symbol,
+              });
+            } else if (activePos.tslActive) {
+              const tslGap = Math.max(4, round2(activePos.riskPts * 0.45));
+              const profitFloor = round2(
+                activePos.entryPrice + (activePos.peakLtp - activePos.entryPrice) * 0.72
+              );
+              const nextTsl = round2(
+                Math.max(activePos.stopLoss, activePos.target1, activePos.peakLtp - tslGap, profitFloor)
+              );
+              if (nextTsl > activePos.stopLoss) {
+                activePos.stopLoss = nextTsl;
+              }
+            }
+          } else if (ltp >= activePos.target2) {
+            logTrade(
+              activePos,
+              bar.timeStr,
+              activePos.target2,
+              activePos.remainingLots,
+              'Target 2 (1:3 RR) Full Exit'
+            );
+            alerts.unshift({
+              id: `${bar.timeStr}-T2`,
+              timeStr: bar.timeStr,
+              category: 'TARGET',
+              title: `Target 2 (1:3 RR) Achieved: ${activePos.symbol}`,
+              detail: `Exited final ${activePos.remainingLots} lot @ ₹${activePos.target2.toFixed(2)}.`,
+              symbol: activePos.symbol,
+            });
+            activePos = null;
+            closedThisBar = true;
+          }
+        }
+      }
+    }
+
+    if (!selectedStrikes) continue;
+
+    if (bar.close < redBar1m.low || bar.low < redBar1m.low) {
+      brokeLowPreviously = true;
+    }
+    if (bar.close > redBar1m.high || bar.high > redBar1m.high) {
+      brokeHighPreviously = true;
+    }
+
+    // Rule 5: Liquidity Sweep & Reversal Flip Detection
+    if (brokeLowPreviously && !sweepAlertFired && bar.close > redBar1m.mid) {
+      sweepAlertFired = true;
+      if (activePos && activePos.side === 'PE') {
+        const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, isLatestLiveBar);
+        logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
+        alerts.unshift({
+          id: `${bar.timeStr}-EXIT-PE`,
+          timeStr: bar.timeStr,
+          category: 'EXIT',
+          title: `Exit Losing Leg: ${activePos.symbol}`,
+          detail: `Closed ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)} on Bullish Liquidity Sweep.`,
+          symbol: activePos.symbol,
+        });
+        activePos = null;
+      }
+
+      const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+      ceArmed = false;
+      activePos = openPosition(
+        'CE',
+        selectedStrikes.ceSymbol,
+        bar,
+        `Spot swept below ${redBar1m.low.toFixed(2)} then closed at ${bar.close.toFixed(2)} > Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+        'LIQUIDITY SWEEP REVERSAL ALERT (CE FLIP)',
+        'SWEEP',
+        flipLots,
+        isLatestLiveBar
+      );
+      continue;
+    }
+
+    if (brokeHighPreviously && !sweepAlertFired && bar.close < redBar1m.mid) {
+      sweepAlertFired = true;
+      if (activePos && activePos.side === 'CE') {
+        const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, isLatestLiveBar);
+        logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
+        alerts.unshift({
+          id: `${bar.timeStr}-EXIT-CE`,
+          timeStr: bar.timeStr,
+          category: 'EXIT',
+          title: `Exit Losing Leg: ${activePos.symbol}`,
+          detail: `Closed ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)} on Bearish Liquidity Sweep.`,
+          symbol: activePos.symbol,
+        });
+        activePos = null;
+      }
+
+      const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+      peArmed = false;
+      activePos = openPosition(
+        'PE',
+        selectedStrikes.peSymbol,
+        bar,
+        `Spot swept above ${redBar1m.high.toFixed(2)} then closed at ${bar.close.toFixed(2)} < Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+        'LIQUIDITY SWEEP REVERSAL ALERT (PE FLIP)',
+        'SWEEP',
+        flipLots,
+        isLatestLiveBar
+      );
+      continue;
+    }
+
+    // Re-arm PE/CE only if Spot closes back inside or across the Red Bar boundary
+    if (bar.close >= redBar1m.low) {
+      peArmed = true;
+    }
+    if (bar.close <= redBar1m.high) {
+      ceArmed = true;
+    }
+
+    // Rule 4: Standard Closed-Candle Entry Signals (require fresh break & never on the exit candle)
+    if (!activePos && !closedThisBar) {
+      if (peArmed && bar.close < redBar1m.low) {
+        peArmed = false;
+        activePos = openPosition(
+          'PE',
+          selectedStrikes.peSymbol,
+          bar,
+          `Closed 1m candle (${bar.close.toFixed(2)}) strictly below 1m Red Bar Low (${redBar1m.low.toFixed(2)})`,
+          'PE BUY SIGNAL',
+          'SIGNAL',
+          undefined,
+          isLatestLiveBar
+        );
+      } else if (ceArmed && bar.close > redBar1m.high) {
+        ceArmed = false;
+        activePos = openPosition(
+          'CE',
+          selectedStrikes.ceSymbol,
+          bar,
+          `Closed 1m candle (${bar.close.toFixed(2)}) strictly above 1m Red Bar High (${redBar1m.high.toFixed(2)})`,
+          'CE BUY SIGNAL',
+          'SIGNAL',
+          undefined,
+          isLatestLiveBar
+        );
+      }
+    }
+  }
+
+  // Close open position cleanly at final session bar (09:45 in trial, or >=15:25 IST in live)
+  const latestBar = visibleSession[visibleSession.length - 1];
+  const shouldCloseAtSessionEnd = isLiveFeed
+    ? latestBar.timeStr >= '15:25'
+    : clampedStep === sessionAll.length;
+
+  if (shouldCloseAtSessionEnd && activePos) {
+    const finalLtp = getOptLtp(activePos.symbol, latestBar.close, latestBar.timeStr, true);
+    logTrade(
+      activePos,
+      latestBar.timeStr,
+      finalLtp,
+      activePos.remainingLots,
+      isLiveFeed ? 'Intraday 15:25 Square-Off' : 'End of Simulation Close'
+    );
+    alerts.unshift({
+      id: `${latestBar.timeStr}-EOS`,
+      timeStr: latestBar.timeStr,
+      category: 'INFO',
+      title: `Session Wrap-Up: ${activePos.symbol}`,
+      detail: `Closed remaining ${activePos.remainingLots} lot(s) @ ₹${finalLtp.toFixed(2)} at ${latestBar.timeStr} IST.`,
+    });
+    activePos = null;
+  }
+
+  const valuationSpot =
+    isLiveFeed && typeof runningSpotPrice === 'number' && runningSpotPrice > 0
+      ? runningSpotPrice
+      : latestBar.close;
+
+  // Refresh live unrealized P&L & preview TSL ratchet on activePos
+  if (activePos) {
+    const ltp = getOptLtp(activePos.symbol, valuationSpot, latestBar.timeStr, true);
+    activePos.currentLtp = ltp;
+    activePos.peakLtp = Math.max(activePos.peakLtp, ltp);
+    if (params.enableLastLotTsl !== false && activePos.tslActive) {
+      const tslGap = Math.max(4, round2(activePos.riskPts * 0.45));
+      const profitFloor = round2(
+        activePos.entryPrice + (activePos.peakLtp - activePos.entryPrice) * 0.72
+      );
+      activePos.stopLoss = round2(
+        Math.max(activePos.stopLoss, activePos.target1, activePos.peakLtp - tslGap, profitFloor)
+      );
+    }
+    activePos.unrealizedPnl = round2(
+      (ltp - activePos.entryPrice) * activePos.remainingLots * activePos.lotSize
+    );
+  }
+
+  const totalRealizedPnl = round2(closedTrades.reduce((acc, t) => acc + t.pnlInr, 0));
+  const totalUnrealizedPnl = activePos ? activePos.unrealizedPnl : 0;
+
+  const buildOptSeries = (strike: number, side: 'CE' | 'PE'): OptionCandle[] =>
+    visibleSession.map((b, idx) => {
+      const o = syntheticOptionLtp(b.open, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
+      let c = syntheticOptionLtp(b.close, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
+      const p1 = syntheticOptionLtp(b.high, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
+      const p2 = syntheticOptionLtp(b.low, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
+      if (idx === visibleSession.length - 1 && liveRows) {
+        const liveVal = getLiveChainQuote(strike, side);
+        if (liveVal !== null && liveVal > 0) c = liveVal;
+      }
+      return {
+        timeStr: b.timeStr,
+        open: o,
+        high: Math.max(o, c, p1, p2),
+        low: Math.min(o, c, p1, p2),
+        close: c,
+      };
+    });
+
+  const ceCandles = selectedStrikes ? buildOptSeries(selectedStrikes.ceStrike, 'CE') : [];
+  const peCandles = selectedStrikes ? buildOptSeries(selectedStrikes.peStrike, 'PE') : [];
+  const remainingDteDays = getRemainingTradingDaysToTuesdayExpiry(latestBar.timeStr, todayDateIst);
+
+  return {
+    stepIndex: clampedStep,
+    totalSessionBars: sessionAll.length,
+    currentTimeStr: latestBar.timeStr,
+    spotClose: valuationSpot,
+    sma30: latestBar.sma30,
+    sma31: latestBar.sma31,
+    sessionCandles: visibleSession,
+    fiveMinCandles: buildFiveMinCandles(visibleSession),
+    redBar1m,
+    redBar5m,
+    selectedStrikes,
+    optionChain: buildOptionChain(
+      valuationSpot,
+      params.expiryPrefix,
+      selectedStrikes,
+      latestBar.timeStr,
+      impliedIvUsed,
+      todayDateIst,
+      liveRows
+    ),
+    optionChainSource,
+    indiaVixUsed,
+    impliedIvUsed,
+    remainingDteDays,
+    activePosition: activePos,
+    closedTrades,
+    alerts,
+    totalRealizedPnl,
+    totalUnrealizedPnl,
+    ceLiveLtp: selectedStrikes
+      ? getOptLtp(selectedStrikes.ceSymbol, valuationSpot, latestBar.timeStr, true)
+      : null,
+    peLiveLtp: selectedStrikes
+      ? getOptLtp(selectedStrikes.peSymbol, valuationSpot, latestBar.timeStr, true)
+      : null,
+    ceCandles,
+    peCandles,
+  };
+}
+
+export function generateTradesCsv(trades: ClosedTrade[]): string {
+  const headers = [
+    'trade_id',
+    'symbol',
+    'side',
+    'lots',
+    'qty',
+    'entry_time',
+    'entry_price',
+    'exit_time',
+    'exit_price',
+    'stop_loss',
+    'target_1',
+    'target_2',
+    'pnl_points',
+    'pnl_inr',
+    'exit_reason',
+  ];
+  const rows = trades.map((t) => [
+    t.tradeId,
+    t.symbol,
+    t.side,
+    t.lots,
+    t.qty,
+    t.entryTime,
+    t.entryPrice.toFixed(2),
+    t.exitTime,
+    t.exitPrice.toFixed(2),
+    t.stopLoss.toFixed(2),
+    t.target1.toFixed(2),
+    t.target2.toFixed(2),
+    t.pnlPoints.toFixed(2),
+    t.pnlInr.toFixed(2),
+    `"${t.exitReason.replace(/"/g, '""')}"`,
+  ]);
+  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+}
