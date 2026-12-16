@@ -10,7 +10,7 @@ export interface HistoricalDayInput {
   dateStr: string; // YYYY-MM-DD IST
   weekday: number; // 1=Mon..5=Fri
   vix: number;
-  resolution: '5m-actual' | '1h-reconstructed';
+  resolution: '1m-actual' | '5m-actual';
   bars: HistoricalIntradayBar[];
 }
 
@@ -20,12 +20,13 @@ export interface BacktestParams {
   maxRiskPts: number;
   enable2xFlip: boolean;
   enableLastLotTsl: boolean;
+  maxTradesPerDay?: number;
 }
 
 export interface BacktestTradeRecord {
   id: number;
   date: string;
-  resolution: '5m-actual' | '1h-reconstructed';
+  resolution: '1m-actual' | '5m-actual';
   vix: number;
   redBarTime: string;
   symbol: string;
@@ -68,8 +69,8 @@ export interface Backtest1YearSummary {
   dateFrom: string;
   dateTo: string;
   totalTradingDays: number;
+  actual1mDays: number;
   actual5mDays: number;
-  hourly1hDays: number;
   totalTrades: number;
   winningTrades: number;
   losingTrades: number;
@@ -151,17 +152,18 @@ function bsOptionLtp(
   remDays: number,
   ivPct: number
 ): number {
+  const forward = spot + 25;
   const T = Math.max(0.025, remDays) / 252.0;
   const sqrtT = Math.sqrt(T);
   const baseSigma = Math.max(0.06, Math.min(0.65, ivPct / 100));
-  const relDist = Math.abs(spot - strike) / Math.max(1, spot);
+  const relDist = Math.abs(forward - strike) / Math.max(1, forward);
   const sigma = baseSigma * (1 + Math.min(0.22, relDist * 6.5));
-  const d1 = (Math.log(spot / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
+  const d1 = (Math.log(forward / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
   const d2 = d1 - sigma * sqrtT;
   const price =
     side === 'CE'
-      ? spot * normCdf(d1) - strike * normCdf(d2)
-      : strike * normCdf(-d2) - spot * normCdf(-d1);
+      ? forward * normCdf(d1) - strike * normCdf(d2)
+      : strike * normCdf(-d2) - forward * normCdf(-d1);
   return round2(Math.max(0.5, price));
 }
 
@@ -173,10 +175,10 @@ function pickNearest40Strike(
 ): { strike: number; ltp: number } {
   const atm = Math.round(spot / 50) * 50;
   const candidates: Array<{ strike: number; ltp: number }> = [];
-  for (let s = atm - 450; s <= atm + 450; s += 50) {
+  for (let s = atm - 900; s <= atm + 900; s += 50) {
     candidates.push({ strike: s, ltp: bsOptionLtp(spot, s, side, remDays, ivPct) });
   }
-  const inWindow = candidates.filter((c) => c.ltp >= 25 && c.ltp <= 55);
+  const inWindow = candidates.filter((c) => c.ltp >= 25 && c.ltp <= 50);
   const pool = inWindow.length > 0 ? inWindow : candidates;
   return pool.sort((a, b) => Math.abs(a.ltp - 40) - Math.abs(b.ltp - 40))[0];
 }
@@ -207,7 +209,7 @@ function simulateSingleDay(
   if (bars.length < 3) return { redBarTime: '-', trades: [] };
 
   const prefix = getExpiryPrefixFromDate(day.dateStr);
-  const iv = Math.max(8, Math.min(38, round2(day.vix * 0.9)));
+  const iv = Math.max(8, Math.min(45, round2(day.vix)));
 
   let redHigh = 0;
   let redLow = 0;
@@ -244,6 +246,9 @@ function simulateSingleDay(
 
   let activePos: OpenPos | null = null;
   const trades: DayTradeOut[] = [];
+  let tradeCounter = 0;
+  const maxTrades = typeof params.maxTradesPerDay === 'number' ? params.maxTradesPerDay : 2;
+  const canOpenNewTrade = () => maxTrades === 0 || tradeCounter < maxTrades;
 
   const closeLeg = (pos: OpenPos, exitTime: string, exitPrice: number, lotsClosed: number, reason: string) => {
     const pts = round2(exitPrice - pos.entryPrice);
@@ -277,14 +282,15 @@ function simulateSingleDay(
       bsOptionLtp(bar.high, strike, side, remDays, iv),
       bsOptionLtp(bar.low, strike, side, remDays, iv)
     );
-    let risk = Math.min(params.maxRiskPts, Math.max(4, round2(entryLtp * 0.45)));
+    let risk = params.maxRiskPts;
     let stopLoss: number;
-    if (entryLtp - optLow >= 8 && entryLtp - optLow <= params.maxRiskPts) {
+    if (entryLtp - optLow >= 12 && entryLtp - optLow <= params.maxRiskPts) {
       stopLoss = round2(Math.max(1, optLow));
       risk = round2(entryLtp - stopLoss);
     } else {
       stopLoss = round2(Math.max(1, entryLtp - risk));
     }
+    tradeCounter += 1;
     return {
       side,
       strike,
@@ -406,9 +412,11 @@ function simulateSingleDay(
         closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
         activePos = null;
       }
-      const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
-      ceArmed = false;
-      activePos = openLeg('CE', bar, flipLots);
+      if (canOpenNewTrade()) {
+        const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+        ceArmed = false;
+        activePos = openLeg('CE', bar, flipLots);
+      }
       continue;
     }
 
@@ -420,16 +428,18 @@ function simulateSingleDay(
         closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
         activePos = null;
       }
-      const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
-      peArmed = false;
-      activePos = openLeg('PE', bar, flipLots);
+      if (canOpenNewTrade()) {
+        const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+        peArmed = false;
+        activePos = openLeg('PE', bar, flipLots);
+      }
       continue;
     }
 
     if (bar.close >= redLow) peArmed = true;
     if (bar.close <= redHigh) ceArmed = true;
 
-    if (!activePos && !closedThisBar && bar.timeStr < '14:30') {
+    if (!activePos && !closedThisBar && canOpenNewTrade() && bar.timeStr < '14:30') {
       if (peArmed && bar.close < redLow) {
         peArmed = false;
         activePos = openLeg('PE', bar, params.lots);
@@ -474,14 +484,14 @@ export function runOneYearBacktest(
   let grossLossInr = 0;
   let bestDayInr = -Infinity;
   let worstDayInr = Infinity;
+  let actual1mDays = 0;
   let actual5mDays = 0;
-  let hourly1hDays = 0;
   let sweepTradesCount = 0;
   let sweepWins = 0;
 
   for (const day of sortedDays) {
-    if (day.resolution === '5m-actual') actual5mDays += 1;
-    else hourly1hDays += 1;
+    if (day.resolution === '1m-actual') actual1mDays += 1;
+    else actual5mDays += 1;
 
     const primaryRes = simulateSingleDay(day, params, params.enableLastLotTsl);
     const fixedRes = params.enableLastLotTsl
@@ -583,8 +593,8 @@ export function runOneYearBacktest(
     dateFrom: sortedDays[0]?.dateStr ?? '',
     dateTo: sortedDays[sortedDays.length - 1]?.dateStr ?? '',
     totalTradingDays: sortedDays.length,
+    actual1mDays,
     actual5mDays,
-    hourly1hDays,
     totalTrades,
     winningTrades,
     losingTrades,

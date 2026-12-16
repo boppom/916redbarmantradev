@@ -12,6 +12,8 @@ interface OptionChartProps {
   selectedStrikes: SelectedStrikes | null;
   ceCandles: OptionCandle[];
   peCandles: OptionCandle[];
+  ceLiveLtp?: number | null;
+  peLiveLtp?: number | null;
   activePosition: ActivePosition | null;
   closedTrades: ClosedTrade[];
   alerts: StrategyAlert[];
@@ -22,18 +24,21 @@ export const OptionChart: React.FC<OptionChartProps> = ({
   selectedStrikes,
   ceCandles,
   peCandles,
+  ceLiveLtp,
+  peLiveLtp,
   activePosition,
   closedTrades,
   alerts,
   isDark,
 }) => {
-  const [selectedSide, setSelectedSide] = useState<'CE' | 'PE'>('CE');
+  const [manualSide, setManualSide] = useState<'CE' | 'PE' | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const activeSide: 'CE' | 'PE' =
-    selectedSide === 'CE' ? 'CE' : 'PE';
+    manualSide ?? activePosition?.side ?? closedTrades[closedTrades.length - 1]?.side ?? 'CE';
 
   const candles = activeSide === 'CE' ? ceCandles : peCandles;
+  const currentLiveLtp = activeSide === 'CE' ? ceLiveLtp : peLiveLtp;
   const contractSymbol = selectedStrikes
     ? activeSide === 'CE'
       ? selectedStrikes.ceSymbol
@@ -168,6 +173,11 @@ export const OptionChart: React.FC<OptionChartProps> = ({
               {strikeNumber && (
                 <CopySymbolButton text={String(strikeNumber)} label={`Copy ${strikeNumber}`} compact />
               )}
+              {typeof currentLiveLtp === 'number' && currentLiveLtp > 0 && (
+                <span className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  LTP ₹{currentLiveLtp.toFixed(2)}
+                </span>
+              )}
             </div>
           )}
 
@@ -185,7 +195,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
         <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md">
           <button
             type="button"
-            onClick={() => setSelectedSide('CE')}
+            onClick={() => setManualSide('CE')}
             className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               activeSide === 'CE'
                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
@@ -196,7 +206,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setSelectedSide('PE')}
+            onClick={() => setManualSide('PE')}
             className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               activeSide === 'PE'
                 ? 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'

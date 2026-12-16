@@ -1,23 +1,16 @@
 import { HistoricalDayInput, HistoricalIntradayBar } from './backtestEngine';
 
-interface IstStamp {
-  dateStr: string;
-  hhmm: string;
-  weekday: number;
+export interface OneYearHistoricalDatasets {
+  days1m: HistoricalDayInput[];
+  days5m: HistoricalDayInput[];
 }
 
-function toIstStamp(unixSec: number): IstStamp {
-  const utcMs = unixSec * 1000;
-  const ist = new Date(utcMs + 330 * 60_000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const y = ist.getUTCFullYear();
-  const m = pad(ist.getUTCMonth() + 1);
-  const d = pad(ist.getUTCDate());
-  const hh = pad(ist.getUTCHours());
-  const mm = pad(ist.getUTCMinutes());
+function toIstStamp(unixSec: number): { dateStr: string; hhmm: string; weekday: number } {
+  const ist = new Date((unixSec + 19800) * 1000);
+  const iso = ist.toISOString();
   return {
-    dateStr: `${y}-${m}-${d}`,
-    hhmm: `${hh}:${mm}`,
+    dateStr: iso.slice(0, 10),
+    hhmm: iso.slice(11, 16),
     weekday: ist.getUTCDay(),
   };
 }
@@ -26,96 +19,34 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-interface YahooChartJson {
+interface GrowwChartJson {
+  candles?: Array<[number, number, number, number, number, number?]>;
+}
+
+interface YahooVixJson {
   chart?: {
     result?: Array<{
       timestamp?: number[];
-      indicators?: {
-        quote?: Array<{
-          open?: Array<number | null>;
-          high?: Array<number | null>;
-          low?: Array<number | null>;
-          close?: Array<number | null>;
-        }>;
-      };
+      indicators?: { quote?: Array<{ close?: Array<number | null> }> };
     }>;
   };
 }
 
-function expandHourlyBarToSubBars(
-  hhmm: string,
-  o: number,
-  h: number,
-  l: number,
-  c: number
-): HistoricalIntradayBar[] {
-  const [hh, mm] = hhmm.split(':').map(Number);
-  const baseMin = hh * 60 + mm;
-  const fmt = (mins: number) =>
-    `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
-
-  const bullish = c >= o;
-  // Realistic 5m/15m intraday progression across 4 bars inside the hour without giant single-bar whipsaws
-  const w1 = round2(o + (bullish ? -(o - l) * 0.45 : (h - o) * 0.45));
-  const w2 = bullish ? l : h;
-  const w3 = bullish ? h : l;
-
-  if (hhmm === '09:15') {
-    // 09:15 opening noise bar, then 09:20 small First Red Bar (25-35% of hour range), then 09:35 & 09:55 progression
-    const rbOpen = round2(o + (w1 - o) * 0.35);
-    const rbClose = round2(rbOpen - Math.max(8, (h - l) * 0.22));
-    return [
-      { timeStr: '09:15', open: o, high: Math.max(o, rbOpen), low: Math.min(o, rbOpen), close: rbOpen },
-      {
-        timeStr: '09:20',
-        open: rbOpen,
-        high: Math.max(rbOpen, rbClose) + Math.min(12, (h - l) * 0.1),
-        low: Math.min(rbOpen, rbClose) - Math.min(12, (h - l) * 0.1),
-        close: rbClose,
-      },
-      { timeStr: '09:35', open: rbClose, high: Math.max(rbClose, w2, w3), low: Math.min(rbClose, w2), close: w3 },
-      { timeStr: '09:55', open: w3, high: Math.max(w3, c), low: Math.min(w3, c), close: c },
-    ];
-  }
-
-  return [
-    {
-      timeStr: fmt(baseMin),
-      open: o,
-      high: Math.max(o, w1),
-      low: Math.min(o, w1),
-      close: w1,
-    },
-    {
-      timeStr: fmt(Math.min(15 * 60 + 10, baseMin + 15)),
-      open: w1,
-      high: Math.max(w1, w2),
-      low: Math.min(w1, w2),
-      close: w2,
-    },
-    {
-      timeStr: fmt(Math.min(15 * 60 + 20, baseMin + 35)),
-      open: w2,
-      high: Math.max(w2, w3),
-      low: Math.min(w2, w3),
-      close: w3,
-    },
-    {
-      timeStr: fmt(Math.min(15 * 60 + 25, baseMin + 50)),
-      open: w3,
-      high: Math.max(w3, c),
-      low: Math.min(w3, c),
-      close: c,
-    },
-  ];
-}
-
-let cachedDays: { ts: number; days: HistoricalDayInput[] } | null = null;
-
-export async function fetchOneYearHistoricalDays(): Promise<HistoricalDayInput[]> {
+async function fetchGrowwIntervalDays(
+  intervalMinutes: 1 | 5,
+  vixByDate: Map<string, number>
+): Promise<HistoricalDayInput[]> {
   const now = Date.now();
-  if (cachedDays && now - cachedDays.ts < 600_000) {
-    return cachedDays.days;
+  const yearMs = 365 * 86_400_000;
+  const winDays = intervalMinutes === 1 ? 8 : 45;
+  const stepDays = intervalMinutes === 1 ? 7 : 40;
+  const batchSize = intervalMinutes === 1 ? 16 : 10;
+  const minBarsForFullDay = intervalMinutes === 1 ? 120 : 20;
+
+  const ranges: Array<[number, number]> = [];
+  for (let end = now; end > now - yearMs; end -= stepDays * 86_400_000) {
+    const start = Math.max(now - yearMs, end - winDays * 86_400_000);
+    ranges.push([start, end]);
   }
 
   const headers = {
@@ -123,32 +54,107 @@ export async function fetchOneYearHistoricalDays(): Promise<HistoricalDayInput[]
     Accept: 'application/json',
   };
 
-  const [resp5m, resp1h, respVix] = await Promise.all([
-    fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=60d', {
-      headers,
-      signal: AbortSignal.timeout(9000),
-    }),
-    fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1h&range=1y', {
-      headers,
-      signal: AbortSignal.timeout(9000),
-    }),
-    fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5EINDIAVIX?interval=1d&range=1y', {
-      headers,
-      signal: AbortSignal.timeout(9000),
-    }),
-  ]);
+  const dayMap = new Map<string, { weekday: number; barMap: Map<string, HistoricalIntradayBar> }>();
 
-  if (!resp1h.ok) {
-    throw new Error(`Historical 1Y Nifty feed failed (${resp1h.status})`);
+  for (let i = 0; i < ranges.length; i += batchSize) {
+    const batch = ranges.slice(i, i + batchSize);
+    const results = await Promise.all(
+      batch.map(async ([startMs, endMs]) => {
+        try {
+          const url = `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY?endTimeInMillis=${endMs}&intervalInMinutes=${intervalMinutes}&startTimeInMillis=${startMs}`;
+          const resp = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+          if (!resp.ok) return null;
+          return (await resp.json()) as GrowwChartJson;
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    for (const json of results) {
+      const candles = json?.candles;
+      if (!candles || candles.length === 0) continue;
+      for (const c of candles) {
+        const [tsSec, o, h, l, cl] = c;
+        if (
+          typeof tsSec !== 'number' ||
+          typeof o !== 'number' ||
+          typeof h !== 'number' ||
+          typeof l !== 'number' ||
+          typeof cl !== 'number'
+        ) {
+          continue;
+        }
+        const st = toIstStamp(tsSec);
+        if (st.weekday < 1 || st.weekday > 5) continue;
+        if (st.hhmm < '09:15' || st.hhmm > '15:29') continue;
+
+        let entry = dayMap.get(st.dateStr);
+        if (!entry) {
+          entry = { weekday: st.weekday, barMap: new Map() };
+          dayMap.set(st.dateStr, entry);
+        }
+        entry.barMap.set(st.hhmm, {
+          timeStr: st.hhmm,
+          open: round2(o),
+          high: round2(h),
+          low: round2(l),
+          close: round2(cl),
+        });
+      }
+    }
   }
 
-  const [json5m, json1h, jsonVix] = (await Promise.all([
-    resp5m.ok ? resp5m.json() : Promise.resolve(null),
-    resp1h.json(),
-    respVix.ok ? respVix.json() : Promise.resolve(null),
-  ])) as [YahooChartJson | null, YahooChartJson, YahooChartJson | null];
+  const sortedDates = Array.from(dayMap.keys()).sort();
+  let lastKnownVix = 13.5;
+  const days: HistoricalDayInput[] = [];
 
-  // Map daily India VIX by YYYY-MM-DD
+  for (const dateStr of sortedDates) {
+    const entry = dayMap.get(dateStr)!;
+    if (entry.barMap.size < minBarsForFullDay) continue;
+
+    if (vixByDate.has(dateStr)) {
+      lastKnownVix = vixByDate.get(dateStr)!;
+    }
+
+    const bars = Array.from(entry.barMap.values()).sort((a, b) =>
+      a.timeStr.localeCompare(b.timeStr)
+    );
+
+    days.push({
+      dateStr,
+      weekday: entry.weekday,
+      vix: lastKnownVix,
+      resolution: intervalMinutes === 1 ? '1m-actual' : '5m-actual',
+      bars,
+    });
+  }
+
+  return days;
+}
+
+let cachedDatasets: { ts: number; data: OneYearHistoricalDatasets } | null = null;
+
+export async function fetchOneYearHistoricalDatasets(): Promise<OneYearHistoricalDatasets> {
+  const now = Date.now();
+  if (cachedDatasets && now - cachedDatasets.ts < 600_000) {
+    return cachedDatasets.data;
+  }
+
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    Accept: 'application/json',
+  };
+
+  // Fetch 1-year daily India VIX in parallel with full 1-year 1m & 5m Nifty candles
+  const vixPromise = fetch(
+    'https://query1.finance.yahoo.com/v8/finance/chart/%5EINDIAVIX?interval=1d&range=1y',
+    { headers, signal: AbortSignal.timeout(8000) }
+  )
+    .then((r) => (r.ok ? (r.json() as Promise<YahooVixJson>) : null))
+    .catch(() => null);
+
+  const jsonVix = await vixPromise;
   const vixByDate = new Map<string, number>();
   const vixRes = jsonVix?.chart?.result?.[0];
   const vixTs = vixRes?.timestamp ?? [];
@@ -160,93 +166,21 @@ export async function fetchOneYearHistoricalDays(): Promise<HistoricalDayInput[]
     }
   }
 
-  // Group actual 5m bars by date (latest ~60 days)
-  const bars5mByDate = new Map<string, { weekday: number; bars: HistoricalIntradayBar[] }>();
-  const res5m = json5m?.chart?.result?.[0];
-  if (res5m?.timestamp && res5m.indicators?.quote?.[0]) {
-    const ts = res5m.timestamp;
-    const q = res5m.indicators.quote[0];
-    for (let i = 0; i < ts.length; i++) {
-      const o = q.open?.[i];
-      const h = q.high?.[i];
-      const l = q.low?.[i];
-      const c = q.close?.[i];
-      if (o == null || h == null || l == null || c == null) continue;
-      const st = toIstStamp(ts[i]);
-      if (st.weekday < 1 || st.weekday > 5) continue;
-      if (st.hhmm < '09:15' || st.hhmm > '15:29') continue;
-      const entry = bars5mByDate.get(st.dateStr) ?? { weekday: st.weekday, bars: [] };
-      entry.bars.push({
-        timeStr: st.hhmm,
-        open: round2(o),
-        high: round2(h),
-        low: round2(l),
-        close: round2(c),
-      });
-      bars5mByDate.set(st.dateStr, entry);
-    }
+  const [days1m, days5m] = await Promise.all([
+    fetchGrowwIntervalDays(1, vixByDate),
+    fetchGrowwIntervalDays(5, vixByDate),
+  ]);
+
+  if (days1m.length === 0 && days5m.length === 0) {
+    throw new Error('Unable to load 1-minute or 5-minute Nifty 50 history for the past 1 year.');
   }
 
-  // Group 1h bars by date for the full 1-year window
-  const bars1hByDate = new Map<string, { weekday: number; bars: HistoricalIntradayBar[] }>();
-  const res1h = json1h.chart?.result?.[0];
-  if (res1h?.timestamp && res1h.indicators?.quote?.[0]) {
-    const ts = res1h.timestamp;
-    const q = res1h.indicators.quote[0];
-    for (let i = 0; i < ts.length; i++) {
-      const o = q.open?.[i];
-      const h = q.high?.[i];
-      const l = q.low?.[i];
-      const c = q.close?.[i];
-      if (o == null || h == null || l == null || c == null) continue;
-      const st = toIstStamp(ts[i]);
-      if (st.weekday < 1 || st.weekday > 5) continue;
-      if (st.hhmm < '09:15' || st.hhmm > '15:29') continue;
-      const entry = bars1hByDate.get(st.dateStr) ?? { weekday: st.weekday, bars: [] };
-      const subBars = expandHourlyBarToSubBars(
-        st.hhmm,
-        round2(o),
-        round2(h),
-        round2(l),
-        round2(c)
-      );
-      entry.bars.push(...subBars);
-      bars1hByDate.set(st.dateStr, entry);
-    }
-  }
+  const data: OneYearHistoricalDatasets = { days1m, days5m };
+  cachedDatasets = { ts: now, data };
+  return data;
+}
 
-  const allDates = Array.from(new Set([...bars1hByDate.keys(), ...bars5mByDate.keys()])).sort();
-  let lastKnownVix = 13.5;
-  const days: HistoricalDayInput[] = [];
-
-  for (const dateStr of allDates) {
-    const vix = vixByDate.get(dateStr) ?? lastKnownVix;
-    if (vixByDate.has(dateStr)) lastKnownVix = vix;
-
-    const actual5m = bars5mByDate.get(dateStr);
-    if (actual5m && actual5m.bars.length >= 20) {
-      days.push({
-        dateStr,
-        weekday: actual5m.weekday,
-        vix,
-        resolution: '5m-actual',
-        bars: actual5m.bars.sort((a, b) => a.timeStr.localeCompare(b.timeStr)),
-      });
-      continue;
-    }
-
-    const h1 = bars1hByDate.get(dateStr);
-    if (h1 && h1.bars.length >= 6) {
-      days.push({
-        dateStr,
-        weekday: h1.weekday,
-        vix,
-        resolution: '1h-reconstructed',
-        bars: h1.bars.sort((a, b) => a.timeStr.localeCompare(b.timeStr)),
-      });
-    }
-  }
-
-  cachedDays = { ts: now, days };
-  return days;
+export async function fetchOneYearHistoricalDays(): Promise<HistoricalDayInput[]> {
+  const { days5m } = await fetchOneYearHistoricalDatasets();
+  return days5m;
 }

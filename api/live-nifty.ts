@@ -63,13 +63,23 @@ function normCdf(x: number): number {
   return 0.5 * (1 + sign * y);
 }
 
-function getRemainingTradingDaysServer(ist: IstParts): number {
+function getRemainingTradingDaysServer(ist: IstParts, expiryDateStr?: string | null): number {
   const marketOpen = 9 * 60 + 15;
   const marketClose = 15 * 60 + 30;
   const sessionMins = marketClose - marketOpen;
-  let daysToTue = (2 - ist.weekday + 7) % 7;
-  if (daysToTue === 0 && ist.minsOfDay >= marketClose) {
-    daysToTue = 7;
+  let calendarDays = (2 - ist.weekday + 7) % 7;
+  if (calendarDays === 0 && ist.minsOfDay >= marketClose) {
+    calendarDays = 7;
+  }
+  if (expiryDateStr && /^\d{4}-\d{2}-\d{2}$/.test(expiryDateStr)) {
+    const [ty, tm, td] = ist.dateStr.split('-').map(Number);
+    const [ey, em, ed] = expiryDateStr.split('-').map(Number);
+    const diff = Math.round(
+      (Date.UTC(ey, em - 1, ed) - Date.UTC(ty, tm - 1, td)) / 86_400_000
+    );
+    if (diff >= 0 && diff <= 14) {
+      calendarDays = diff;
+    }
   }
   let remDays = 0;
   if (ist.weekday >= 1 && ist.weekday <= 5) {
@@ -79,7 +89,7 @@ function getRemainingTradingDaysServer(ist: IstParts): number {
       remDays += (marketClose - ist.minsOfDay) / sessionMins;
     }
   }
-  for (let offset = 1; offset <= daysToTue; offset++) {
+  for (let offset = 1; offset <= calendarDays; offset++) {
     const wd = (ist.weekday + offset) % 7;
     if (wd >= 1 && wd <= 5) remDays += 1.0;
   }
@@ -87,7 +97,7 @@ function getRemainingTradingDaysServer(ist: IstParts): number {
 }
 
 function bsPriceDeltaServer(
-  spot: number,
+  forwardPrice: number,
   strike: number,
   optType: 'CE' | 'PE',
   remDays: number,
@@ -96,30 +106,47 @@ function bsPriceDeltaServer(
   const T = Math.max(0.025, remDays) / 252.0;
   const sqrtT = Math.sqrt(T);
   const sigma = Math.max(0.05, Math.min(0.8, ivPct / 100));
-  const d1 = (Math.log(spot / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
+  const d1 = (Math.log(forwardPrice / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
   const d2 = d1 - sigma * sqrtT;
   if (optType === 'CE') {
     return {
-      price: spot * normCdf(d1) - strike * normCdf(d2),
+      price: forwardPrice * normCdf(d1) - strike * normCdf(d2),
       delta: round2(normCdf(d1)),
     };
   }
   return {
-    price: strike * normCdf(-d2) - spot * normCdf(-d1),
+    price: strike * normCdf(-d2) - forwardPrice * normCdf(-d1),
     delta: round2(normCdf(d1) - 1),
   };
+}
+
+function solveForwardBasis(
+  rows: Array<{ strike: number; ceLtp: number; peLtp: number }>,
+  spot: number
+): number {
+  if (!rows.length || spot <= 0) return 0;
+  const valid = rows
+    .filter((r) => r.ceLtp > 0 && r.peLtp > 0)
+    .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))
+    .slice(0, 3);
+  if (!valid.length) return 0;
+  const avgBasis =
+    valid.reduce((acc, r) => acc + (r.strike + r.ceLtp - r.peLtp - spot), 0) / valid.length;
+  return round2(Math.max(-120, Math.min(250, avgBasis)));
 }
 
 function solveAtmImpliedIv(
   rows: Array<{ strike: number; ceLtp: number; peLtp: number }>,
   spot: number,
-  remDays: number
+  remDays: number,
+  forwardBasis: number = 0
 ): number | null {
   if (!rows.length || spot <= 0) return null;
-  const atmStrike = Math.round(spot / 50) * 50;
+  const forward = spot + forwardBasis;
+  const atmStrike = Math.round(forward / 50) * 50;
   const atmRow =
     rows.find((r) => r.strike === atmStrike) ??
-    [...rows].sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot))[0];
+    [...rows].sort((a, b) => Math.abs(a.strike - forward) - Math.abs(b.strike - forward))[0];
   if (!atmRow || atmRow.ceLtp <= 0 || atmRow.peLtp <= 0) return null;
 
   const targetStraddle = atmRow.ceLtp + atmRow.peLtp;
@@ -128,8 +155,8 @@ function solveAtmImpliedIv(
   for (let i = 0; i < 32; i++) {
     const mid = (lo + hi) / 2;
     const est =
-      bsPriceDeltaServer(spot, atmRow.strike, 'CE', remDays, mid).price +
-      bsPriceDeltaServer(spot, atmRow.strike, 'PE', remDays, mid).price;
+      bsPriceDeltaServer(forward, atmRow.strike, 'CE', remDays, mid).price +
+      bsPriceDeltaServer(forward, atmRow.strike, 'PE', remDays, mid).price;
     if (est < targetStraddle) lo = mid;
     else hi = mid;
   }
@@ -280,6 +307,7 @@ async function fetchPublicNseOptionChain(): Promise<{
     peLtp: number;
   }>;
   expiryPrefix: string | null;
+  expiryDate: string | null;
   lotSize: number | null;
 } | null> {
   try {
@@ -296,6 +324,7 @@ async function fetchPublicNseOptionChain(): Promise<{
     if (!resp.ok) return null;
     const json = (await resp.json()) as {
       optionChain?: {
+        expiryDetailsDto?: { currentExpiry?: string; expiryLotSize?: number };
         optionChains?: Array<{
           strikePrice?: number;
           callOption?: { growwContractId?: string; ltp?: number; marketLot?: number };
@@ -313,7 +342,8 @@ async function fetchPublicNseOptionChain(): Promise<{
       peLtp: number;
     }> = [];
     let detectedPrefix: string | null = null;
-    let detectedLotSize: number | null = null;
+    let detectedLotSize: number | null = json.optionChain?.expiryDetailsDto?.expiryLotSize ?? null;
+    const detectedExpiryDate: string | null = json.optionChain?.expiryDetailsDto?.currentExpiry ?? null;
 
     for (const item of list) {
       const strike = Math.round(Number(item.strikePrice ?? 0) / 100);
@@ -347,6 +377,7 @@ async function fetchPublicNseOptionChain(): Promise<{
       ? {
           rows: parsed.sort((a, b) => a.strike - b.strike),
           expiryPrefix: detectedPrefix,
+          expiryDate: detectedExpiryDate,
           lotSize: detectedLotSize,
         }
       : null;
@@ -483,31 +514,35 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       (warmupBars.length > 0 ? warmupBars[warmupBars.length - 1][4] : 25900);
 
     const liveSpotPrice = round2(typeof metaPrice === 'number' ? metaPrice : fallbackSpot);
-    const remDays = getRemainingTradingDaysServer(nowIst);
+    const remDays = getRemainingTradingDaysServer(nowIst, publicChain?.expiryDate);
 
     let optionChainSource: 'FYERS_LIVE' | 'NSE_LIVE' | 'ESTIMATED_BS' = 'ESTIMATED_BS';
     let liveOptionChain: LiveOptionRow[] | null = null;
     let impliedIvPct: number | null = null;
+    let forwardBasis: number | null = null;
 
     if (fyersChain.rows && fyersChain.rows.length > 0) {
       optionChainSource = 'FYERS_LIVE';
       liveOptionChain = fyersChain.rows;
-      impliedIvPct = solveAtmImpliedIv(fyersChain.rows, liveSpotPrice, remDays);
+      forwardBasis = solveForwardBasis(fyersChain.rows, liveSpotPrice);
+      impliedIvPct = solveAtmImpliedIv(fyersChain.rows, liveSpotPrice, remDays, forwardBasis);
     } else if (publicChain && publicChain.rows.length > 0) {
       optionChainSource = 'NSE_LIVE';
       const atm = Math.round(liveSpotPrice / 50) * 50;
-      const nearby = publicChain.rows.filter((r) => r.strike >= atm - 450 && r.strike <= atm + 450);
-      const slice = nearby.length > 0 ? nearby : publicChain.rows.slice(0, 21);
-      impliedIvPct = solveAtmImpliedIv(slice, liveSpotPrice, remDays);
+      const nearby = publicChain.rows.filter((r) => r.strike >= atm - 900 && r.strike <= atm + 900);
+      const slice = nearby.length > 0 ? nearby : publicChain.rows.slice(0, 37);
+      forwardBasis = solveForwardBasis(slice, liveSpotPrice);
+      const forward = liveSpotPrice + forwardBasis;
+      impliedIvPct = solveAtmImpliedIv(slice, liveSpotPrice, remDays, forwardBasis);
       const deltaIv = impliedIvPct ?? fyersChain.vix ?? yahooVix ?? 12.0;
       liveOptionChain = slice.map((r) => ({
         strike: r.strike,
         ceSymbol: r.ceSymbol,
         ceLtp: r.ceLtp,
-        ceDelta: bsPriceDeltaServer(liveSpotPrice, r.strike, 'CE', remDays, deltaIv).delta,
+        ceDelta: bsPriceDeltaServer(forward, r.strike, 'CE', remDays, deltaIv).delta,
         peSymbol: r.peSymbol,
         peLtp: r.peLtp,
-        peDelta: bsPriceDeltaServer(liveSpotPrice, r.strike, 'PE', remDays, deltaIv).delta,
+        peDelta: bsPriceDeltaServer(forward, r.strike, 'PE', remDays, deltaIv).delta,
       }));
     }
 
@@ -523,11 +558,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       fetchedAtIst: nowIst.hhmmss,
       todayDateIst: nowIst.dateStr,
       liveSpotPrice,
+      forwardBasis,
       indiaVix: fyersChain.vix ?? yahooVix,
       impliedIvPct,
       optionChainSource,
       liveOptionChain,
       nseExpiryPrefix: publicChain?.expiryPrefix ?? null,
+      nseExpiryDate: publicChain?.expiryDate ?? null,
       nseLotSize: publicChain?.lotSize ?? null,
       ...(fyersChain.error ? { fyersError: fyersChain.error } : {}),
       lastTickIst: metaTimeIst,

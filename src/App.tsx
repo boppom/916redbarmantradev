@@ -25,7 +25,6 @@ import {
 } from './engine/scannerEngine';
 import { RunningBarPreview, SpotChart } from './components/SpotChart';
 import { OptionChart } from './components/OptionChart';
-import { OptionChainPanel } from './components/OptionChainPanel';
 import { TradeJournalPanel } from './components/TradeJournalPanel';
 import { BacktestPanel } from './components/BacktestPanel';
 import { PythonSourcePanel } from './components/PythonSourcePanel';
@@ -37,7 +36,7 @@ import {
   getNseMarketState,
 } from './utils/marketTime';
 
-type ActiveTab = 'terminal' | 'chain' | 'journal' | 'backtest' | 'guide' | 'python';
+type ActiveTab = 'terminal' | 'journal' | 'backtest' | 'guide' | 'python';
 type MarketModeTab = 'live' | 'closed_replay';
 
 interface LiveFeedResponse {
@@ -46,11 +45,13 @@ interface LiveFeedResponse {
   fetchedAtIst: string;
   todayDateIst: string;
   liveSpotPrice: number;
+  forwardBasis?: number | null;
   indiaVix?: number | null;
   impliedIvPct?: number | null;
   optionChainSource?: OptionChainSourceType;
   liveOptionChain?: LiveChainRow[] | null;
   nseExpiryPrefix?: string | null;
+  nseExpiryDate?: string | null;
   nseLotSize?: number | null;
   fyersError?: string;
   lastTickIst: string;
@@ -193,7 +194,6 @@ export default function App() {
             strikeMap[row.strike] = { ceLtp: row.ceLtp, peLtp: row.peLtp };
           }
           const next = {
-            ...prev,
             [data.todayDateIst]: {
               ...dayMap,
               [data.lastClosedBarTime!]: strikeMap,
@@ -271,9 +271,11 @@ export default function App() {
         {
           indiaVix: liveFeed.indiaVix,
           impliedIvPct: liveFeed.impliedIvPct,
+          forwardBasis: liveFeed.forwardBasis,
           optionChainSource: liveFeed.optionChainSource,
           liveRows: liveFeed.liveOptionChain,
           todayDateIst: liveFeed.todayDateIst,
+          expiryDateStr: liveFeed.nseExpiryDate,
           recordedMinuteQuotes: recordedQuotesByDate[liveFeed.todayDateIst],
         }
       );
@@ -522,7 +524,7 @@ export default function App() {
             Nifty 9:16 Scanner
           </a>
 
-          {/* Zone 2 (Desktop): 5 concise single-line navigation links */}
+          {/* Zone 2 (Desktop): Concise single-line navigation links */}
           <nav className="hidden md:flex items-center gap-6 overflow-x-auto text-sm font-medium">
             <button
               type="button"
@@ -534,17 +536,6 @@ export default function App() {
               }`}
             >
               Terminal
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('chain')}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'chain'
-                  ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              Option Chain
             </button>
             <button
               type="button"
@@ -621,17 +612,6 @@ export default function App() {
             }`}
           >
             Terminal
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('chain')}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
-              activeTab === 'chain'
-                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
-                : 'border-transparent text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Option Chain
           </button>
           <button
             type="button"
@@ -796,9 +776,9 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2.5 text-xs">
                   <span className="font-semibold text-emerald-700 dark:text-emerald-400 font-display uppercase tracking-wide">
                     {marketState.status !== 'LIVE'
-                      ? 'NSE Session Loaded · Closing Option Chain'
+                      ? 'NSE Session Loaded · Live Option Feed'
                       : liveScanActive
-                      ? 'Scanner Running · Live NSE 1m + Option Chain'
+                      ? 'Scanner Running · Live NSE 1m + Options'
                       : 'Live Scanner Paused'}
                   </span>
                   <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
@@ -1230,32 +1210,42 @@ export default function App() {
             </div>
             {snapshot.selectedStrikes ? (
               <div className="mt-1.5 space-y-1.5 font-mono tabular-nums text-xs">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-emerald-700 dark:text-emerald-400 font-medium truncate">
                       {snapshot.selectedStrikes.ceSymbol}
                     </span>
                     <CopySymbolButton text={snapshot.selectedStrikes.ceSymbol} compact />
                   </div>
-                  <span className="text-slate-900 dark:text-slate-100 font-semibold shrink-0">
-                    ₹{(snapshot.ceLiveLtp ?? snapshot.selectedStrikes.ceEntryScanLtp).toFixed(2)}
-                  </span>
+                  <div className="flex items-baseline gap-1.5 shrink-0">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.ceEntryScanLtp.toFixed(2)}
+                    </span>
+                    <span className="text-slate-900 dark:text-slate-100 font-semibold">
+                      Now ₹{(snapshot.ceLiveLtp ?? snapshot.selectedStrikes.ceEntryScanLtp).toFixed(2)}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-rose-700 dark:text-rose-400 font-medium truncate">
                       {snapshot.selectedStrikes.peSymbol}
                     </span>
                     <CopySymbolButton text={snapshot.selectedStrikes.peSymbol} compact />
                   </div>
-                  <span className="text-slate-900 dark:text-slate-100 font-semibold shrink-0">
-                    ₹{(snapshot.peLiveLtp ?? snapshot.selectedStrikes.peEntryScanLtp).toFixed(2)}
-                  </span>
+                  <div className="flex items-baseline gap-1.5 shrink-0">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.peEntryScanLtp.toFixed(2)}
+                    </span>
+                    <span className="text-slate-900 dark:text-slate-100 font-semibold">
+                      Now ₹{(snapshot.peLiveLtp ?? snapshot.selectedStrikes.peEntryScanLtp).toFixed(2)}
+                    </span>
+                  </div>
                 </div>
               </div>
             ) : (
               <div className="mt-1.5 text-xs text-slate-500 leading-relaxed">
-                Option chain will lock CE &amp; PE strikes once First Red Bar forms.
+                Live option feed will lock CE &amp; PE strikes once First Red Bar forms.
               </div>
             )}
           </div>
@@ -1414,6 +1404,8 @@ export default function App() {
                   selectedStrikes={snapshot.selectedStrikes}
                   ceCandles={snapshot.ceCandles}
                   peCandles={snapshot.peCandles}
+                  ceLiveLtp={snapshot.ceLiveLtp}
+                  peLiveLtp={snapshot.peLiveLtp}
                   activePosition={snapshot.activePosition}
                   closedTrades={displayedClosedTrades}
                   alerts={snapshot.alerts}
@@ -1496,25 +1488,6 @@ export default function App() {
               onResetLiveJournal={isUsingLiveBars ? handleResetLiveJournal : undefined}
             />
           </div>
-        )}
-
-        {activeTab === 'chain' && (
-          <OptionChainPanel
-            rows={snapshot.optionChain}
-            spotClose={snapshot.spotClose}
-            selectedStrikes={snapshot.selectedStrikes}
-            optionChainSource={snapshot.optionChainSource}
-            indiaVix={snapshot.indiaVixUsed}
-            impliedIv={snapshot.impliedIvUsed}
-            remainingDteDays={snapshot.remainingDteDays}
-            customCeStrike={params.customCeStrike}
-            customPeStrike={params.customPeStrike}
-            onPinCeStrike={(strike) => setParams((p) => ({ ...p, customCeStrike: strike }))}
-            onPinPeStrike={(strike) => setParams((p) => ({ ...p, customPeStrike: strike }))}
-            onResetCustomStrikes={() =>
-              setParams((p) => ({ ...p, customCeStrike: null, customPeStrike: null }))
-            }
-          />
         )}
 
         {activeTab === 'journal' && (

@@ -128,10 +128,12 @@ export type OptionChainSourceType = 'FYERS_LIVE' | 'NSE_LIVE' | 'ESTIMATED_BS';
 export interface LiveChainOverride {
   indiaVix?: number | null;
   impliedIvPct?: number | null;
+  forwardBasis?: number | null;
   optionChainSource?: OptionChainSourceType;
   liveRows?: LiveChainRow[] | null;
   fyersRows?: LiveChainRow[] | null;
   todayDateIst?: string;
+  expiryDateStr?: string | null;
   recordedMinuteQuotes?: Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
 }
 
@@ -326,7 +328,8 @@ function normCdf(x: number): number {
 
 export function getRemainingTradingDaysToTuesdayExpiry(
   timeStr: string = '09:30',
-  todayDateIst?: string
+  todayDateIst?: string,
+  expiryDateStr?: string | null
 ): number {
   let refIst: Date;
   if (todayDateIst && /^\d{4}-\d{2}-\d{2}$/.test(todayDateIst)) {
@@ -346,9 +349,25 @@ export function getRemainingTradingDaysToTuesdayExpiry(
   const marketClose = 15 * 60 + 30;
   const sessionMins = marketClose - marketOpen; // 375 mins
 
-  let daysToTue = (2 - istDay + 7) % 7; // Tuesday = 2
-  if (daysToTue === 0 && minsOfDay >= marketClose) {
-    daysToTue = 7;
+  let daysToExpiry = (2 - istDay + 7) % 7; // Default weekly Tuesday = 2
+  if (daysToExpiry === 0 && minsOfDay >= marketClose) {
+    daysToExpiry = 7;
+  }
+
+  if (
+    todayDateIst &&
+    /^\d{4}-\d{2}-\d{2}$/.test(todayDateIst) &&
+    expiryDateStr &&
+    /^\d{4}-\d{2}-\d{2}$/.test(expiryDateStr)
+  ) {
+    const [ty, tm, td] = todayDateIst.split('-').map(Number);
+    const [ey, em, ed] = expiryDateStr.split('-').map(Number);
+    const diff = Math.round(
+      (Date.UTC(ey, em - 1, ed) - Date.UTC(ty, tm - 1, td)) / 86_400_000
+    );
+    if (diff >= 0 && diff <= 14) {
+      daysToExpiry = diff;
+    }
   }
 
   // Remaining fraction of today's trading session
@@ -361,8 +380,8 @@ export function getRemainingTradingDaysToTuesdayExpiry(
     }
   }
 
-  // Add full weekday trading sessions strictly between tomorrow and expiry Tuesday (inclusive)
-  for (let offset = 1; offset <= daysToTue; offset++) {
+  // Add full weekday trading sessions strictly between tomorrow and expiry day (inclusive)
+  for (let offset = 1; offset <= daysToExpiry; offset++) {
     const wd = (istDay + offset) % 7;
     if (wd >= 1 && wd <= 5) {
       remainingDays += 1.0;
@@ -377,24 +396,28 @@ export function blackScholesOptionGreeks(
   strike: number,
   optType: 'CE' | 'PE',
   remainingTradingDays: number,
-  effectiveIvPct: number
+  effectiveIvPct: number,
+  forwardBasis: number = 0,
+  applyDefaultSkew: boolean = true
 ): { price: number; delta: number } {
+  const forward = Math.max(100, spot + forwardBasis);
   const T = Math.max(0.025, remainingTradingDays) / 252.0;
   const sqrtT = Math.sqrt(T);
-  const baseIv = Math.max(0.05, Math.min(0.8, effectiveIvPct / 100));
-  // Mild OTM skew/smile matching real NSE weekly index options
-  const relDist = Math.abs(spot - strike) / Math.max(1, spot);
-  const sigma = baseIv * (1 + Math.min(0.22, relDist * 6.5));
+  const baseIv = Math.max(0.04, Math.min(0.85, effectiveIvPct / 100));
+  const relDist = Math.abs(forward - strike) / Math.max(1, forward);
+  const sigma = applyDefaultSkew
+    ? baseIv * (1 + Math.min(0.22, relDist * 6.5))
+    : baseIv;
 
-  const d1 = (Math.log(spot / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
+  const d1 = (Math.log(forward / strike) + 0.5 * sigma * sigma * T) / (sigma * sqrtT);
   const d2 = d1 - sigma * sqrtT;
 
   if (optType === 'CE') {
-    const price = spot * normCdf(d1) - strike * normCdf(d2);
+    const price = forward * normCdf(d1) - strike * normCdf(d2);
     const delta = normCdf(d1);
     return { price: round2(Math.max(0.5, price)), delta: round2(delta) };
   }
-  const price = strike * normCdf(-d2) - spot * normCdf(-d1);
+  const price = strike * normCdf(-d2) - forward * normCdf(-d1);
   const delta = normCdf(d1) - 1;
   return { price: round2(Math.max(0.5, price)), delta: round2(delta) };
 }
@@ -405,10 +428,11 @@ export function syntheticOptionLtp(
   optType: 'CE' | 'PE',
   timeStr: string = '09:30',
   effectiveIvPct: number = 12.0,
-  todayDateIst?: string
+  todayDateIst?: string,
+  forwardBasis: number = 0
 ): number {
   const dteDays = getRemainingTradingDaysToTuesdayExpiry(timeStr, todayDateIst);
-  return blackScholesOptionGreeks(spot, strike, optType, dteDays, effectiveIvPct).price;
+  return blackScholesOptionGreeks(spot, strike, optType, dteDays, effectiveIvPct, forwardBasis).price;
 }
 
 function parseStrikeFromSymbol(symbol: string, expiryPrefix: string): { strike: number; side: 'CE' | 'PE' } {
@@ -427,7 +451,10 @@ function buildOptionChain(
   timeStr: string,
   effectiveIvPct: number,
   todayDateIst?: string,
-  liveRows?: LiveChainRow[] | null
+  liveRows?: LiveChainRow[] | null,
+  forwardBasis: number = 0,
+  calibratedModel?: (spotPrice: number, strike: number, side: 'CE' | 'PE', barTime: string) => { price: number; delta: number },
+  expiryDateStr?: string | null
 ): OptionChainRow[] {
   if (liveRows && liveRows.length > 0) {
     return liveRows.map((row) => ({
@@ -444,13 +471,17 @@ function buildOptionChain(
   }
 
   const atm = Math.round(spot / 50) * 50;
-  const dteDays = getRemainingTradingDaysToTuesdayExpiry(timeStr, todayDateIst);
+  const dteDays = getRemainingTradingDaysToTuesdayExpiry(timeStr, todayDateIst, expiryDateStr);
   const rows: OptionChainRow[] = [];
-  for (let strike = atm - 400; strike <= atm + 400; strike += 50) {
+  for (let strike = atm - 850; strike <= atm + 850; strike += 50) {
     const ceSymbol = `${expiryPrefix}${strike}CE`;
     const peSymbol = `${expiryPrefix}${strike}PE`;
-    const ceGreeks = blackScholesOptionGreeks(spot, strike, 'CE', dteDays, effectiveIvPct);
-    const peGreeks = blackScholesOptionGreeks(spot, strike, 'PE', dteDays, effectiveIvPct);
+    const ceGreeks = calibratedModel
+      ? calibratedModel(spot, strike, 'CE', timeStr)
+      : blackScholesOptionGreeks(spot, strike, 'CE', dteDays, effectiveIvPct, forwardBasis);
+    const peGreeks = calibratedModel
+      ? calibratedModel(spot, strike, 'PE', timeStr)
+      : blackScholesOptionGreeks(spot, strike, 'PE', dteDays, effectiveIvPct, forwardBasis);
     rows.push({
       strike,
       ceSymbol,
@@ -510,6 +541,7 @@ export function runSimulationUpToStep(
       : indiaVixUsed;
   const liveRows = liveChainOverride?.liveRows ?? liveChainOverride?.fyersRows ?? null;
   const todayDateIst = liveChainOverride?.todayDateIst;
+  const expiryDateStr = liveChainOverride?.expiryDateStr;
   const optionChainSource: OptionChainSourceType =
     liveRows && liveRows.length > 0
       ? liveChainOverride?.optionChainSource ?? 'NSE_LIVE'
@@ -537,6 +569,92 @@ export function runSimulationUpToStep(
   const maxTrades = typeof params.maxTradesPerDay === 'number' ? params.maxTradesPerDay : 2;
   const canOpenNewTrade = () => maxTrades === 0 || tradeCounter < maxTrades;
 
+  const latestSessionBar = visibleSession[visibleSession.length - 1];
+  const calibrationSpot =
+    isLiveFeed && typeof runningSpotPrice === 'number' && runningSpotPrice > 0
+      ? runningSpotPrice
+      : latestSessionBar.close;
+
+  const forwardBasis = (() => {
+    if (typeof liveChainOverride?.forwardBasis === 'number') {
+      return liveChainOverride.forwardBasis;
+    }
+    if (!liveRows || liveRows.length === 0 || calibrationSpot <= 0) return 0;
+    const valid = liveRows
+      .filter((r) => r.ceLtp > 0 && r.peLtp > 0)
+      .sort((a, b) => Math.abs(a.strike - calibrationSpot) - Math.abs(b.strike - calibrationSpot))
+      .slice(0, 3);
+    if (!valid.length) return 0;
+    const avg =
+      valid.reduce((acc, r) => acc + (r.strike + r.ceLtp - r.peLtp - calibrationSpot), 0) /
+      valid.length;
+    return round2(Math.max(-120, Math.min(250, avg)));
+  })();
+
+  // Solve per-(strike, side) exact Black-76 IV & residual against real live NSE Option Chain LTP
+  const strikeCalMap = new Map<string, { iv: number; residual: number }>();
+  if (liveRows && liveRows.length > 0 && calibrationSpot > 0) {
+    const refDte = getRemainingTradingDaysToTuesdayExpiry(
+      latestSessionBar.timeStr,
+      todayDateIst,
+      expiryDateStr
+    );
+    for (const row of liveRows) {
+      for (const side of ['CE', 'PE'] as const) {
+        const target = side === 'CE' ? row.ceLtp : row.peLtp;
+        if (!(target > 0)) continue;
+        let lo = 4;
+        let hi = 85;
+        for (let iter = 0; iter < 24; iter++) {
+          const mid = (lo + hi) / 2;
+          const est = blackScholesOptionGreeks(
+            calibrationSpot,
+            row.strike,
+            side,
+            refDte,
+            mid,
+            forwardBasis,
+            false
+          ).price;
+          if (est < target) lo = mid;
+          else hi = mid;
+        }
+        const solvedIv = round2((lo + hi) / 2);
+        const solvedPrice = blackScholesOptionGreeks(
+          calibrationSpot,
+          row.strike,
+          side,
+          refDte,
+          solvedIv,
+          forwardBasis,
+          false
+        ).price;
+        strikeCalMap.set(`${row.strike}-${side}`, {
+          iv: solvedIv,
+          residual: round2(target - solvedPrice),
+        });
+      }
+    }
+  }
+
+  const getCalibratedGreeks = (
+    spotPrice: number,
+    strike: number,
+    side: 'CE' | 'PE',
+    timeStr: string
+  ): { price: number; delta: number } => {
+    const dte = getRemainingTradingDaysToTuesdayExpiry(timeStr, todayDateIst, expiryDateStr);
+    const cal = strikeCalMap.get(`${strike}-${side}`);
+    if (cal) {
+      const g = blackScholesOptionGreeks(spotPrice, strike, side, dte, cal.iv, forwardBasis, false);
+      return {
+        price: round2(Math.max(0.5, g.price + cal.residual)),
+        delta: g.delta,
+      };
+    }
+    return blackScholesOptionGreeks(spotPrice, strike, side, dte, impliedIvUsed, forwardBasis, true);
+  };
+
   const getLiveChainQuote = (strike: number, side: 'CE' | 'PE'): number | null => {
     if (!liveRows) return null;
     const match = liveRows.find((r) => r.strike === strike);
@@ -556,14 +674,14 @@ export function runSimulationUpToStep(
       const recVal = side === 'CE' ? recorded.ceLtp : recorded.peLtp;
       if (recVal > 0) return recVal;
     }
-    return syntheticOptionLtp(spotPrice, strike, side, timeStr, impliedIvUsed, todayDateIst);
+    return getCalibratedGreeks(spotPrice, strike, side, timeStr).price;
   };
 
   const getOptBarLow = (sym: string, spotBar: Candle): number => {
     const { strike, side } = parseStrikeFromSymbol(sym, params.expiryPrefix);
     return Math.min(
-      syntheticOptionLtp(spotBar.high, strike, side, spotBar.timeStr, impliedIvUsed, todayDateIst),
-      syntheticOptionLtp(spotBar.low, strike, side, spotBar.timeStr, impliedIvUsed, todayDateIst)
+      getCalibratedGreeks(spotBar.high, strike, side, spotBar.timeStr).price,
+      getCalibratedGreeks(spotBar.low, strike, side, spotBar.timeStr).price
     );
   };
 
@@ -726,7 +844,7 @@ export function runSimulationUpToStep(
           detail: `High ${redBar1m.high.toFixed(2)} · Mid ${redBar1m.mid.toFixed(2)} · Low ${redBar1m.low.toFixed(2)}`,
         });
 
-        // Build chain at First Red Bar close (uses live NSE quotes if locking live right now, else IV-calibrated historical BS)
+        // Build chain at First Red Bar close (calibrated to live NSE forward basis & strike IV skew)
         const chain = buildOptionChain(
           bar.close,
           params.expiryPrefix,
@@ -734,7 +852,10 @@ export function runSimulationUpToStep(
           bar.timeStr,
           impliedIvUsed,
           todayDateIst,
-          isLatestLiveBar ? liveRows : null
+          isLatestLiveBar ? liveRows : null,
+          forwardBasis,
+          getCalibratedGreeks,
+          expiryDateStr
         );
         const pickBest = (type: 'CE' | 'PE') => {
           const customStrike = type === 'CE' ? params.customCeStrike : params.customPeStrike;
@@ -742,22 +863,15 @@ export function runSimulationUpToStep(
             const customRow = chain.find((r) => r.strike === customStrike);
             if (customRow) return customRow;
             const sym = `${params.expiryPrefix}${customStrike}${type}`;
-            const ltp = syntheticOptionLtp(
-              bar.close,
-              customStrike,
-              type,
-              bar.timeStr,
-              impliedIvUsed,
-              todayDateIst
-            );
+            const calGreeks = getCalibratedGreeks(bar.close, customStrike, type, bar.timeStr);
             return {
               strike: customStrike,
               ceSymbol: sym,
-              ceLtp: ltp,
-              ceDelta: 0.35,
+              ceLtp: calGreeks.price,
+              ceDelta: calGreeks.delta,
               peSymbol: sym,
-              peLtp: ltp,
-              peDelta: -0.35,
+              peLtp: calGreeks.price,
+              peDelta: calGreeks.delta,
               isLockedCe: false,
               isLockedPe: false,
             };
@@ -1101,10 +1215,15 @@ export function runSimulationUpToStep(
 
   const buildOptSeries = (strike: number, side: 'CE' | 'PE'): OptionCandle[] =>
     visibleSession.map((b, idx) => {
-      const o = syntheticOptionLtp(b.open, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
-      let c = syntheticOptionLtp(b.close, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
-      const p1 = syntheticOptionLtp(b.high, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
-      const p2 = syntheticOptionLtp(b.low, strike, side, b.timeStr, impliedIvUsed, todayDateIst);
+      const o = getCalibratedGreeks(b.open, strike, side, b.timeStr).price;
+      let c = getCalibratedGreeks(b.close, strike, side, b.timeStr).price;
+      const p1 = getCalibratedGreeks(b.high, strike, side, b.timeStr).price;
+      const p2 = getCalibratedGreeks(b.low, strike, side, b.timeStr).price;
+      const recorded = recordedQuotes?.[b.timeStr]?.[strike];
+      if (recorded) {
+        const recVal = side === 'CE' ? recorded.ceLtp : recorded.peLtp;
+        if (recVal > 0) c = recVal;
+      }
       if (idx === visibleSession.length - 1 && liveRows) {
         const liveVal = getLiveChainQuote(strike, side);
         if (liveVal !== null && liveVal > 0) c = liveVal;
@@ -1120,7 +1239,11 @@ export function runSimulationUpToStep(
 
   const ceCandles = selectedStrikes ? buildOptSeries(selectedStrikes.ceStrike, 'CE') : [];
   const peCandles = selectedStrikes ? buildOptSeries(selectedStrikes.peStrike, 'PE') : [];
-  const remainingDteDays = getRemainingTradingDaysToTuesdayExpiry(latestBar.timeStr, todayDateIst);
+  const remainingDteDays = getRemainingTradingDaysToTuesdayExpiry(
+    latestBar.timeStr,
+    todayDateIst,
+    expiryDateStr
+  );
 
   return {
     stepIndex: clampedStep,
@@ -1141,7 +1264,10 @@ export function runSimulationUpToStep(
       latestBar.timeStr,
       impliedIvUsed,
       todayDateIst,
-      liveRows
+      liveRows,
+      forwardBasis,
+      getCalibratedGreeks,
+      expiryDateStr
     ),
     optionChainSource,
     indiaVixUsed,
