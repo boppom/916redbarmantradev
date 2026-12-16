@@ -204,12 +204,16 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
       ? Math.round(activeSummary.netPnlInr / activeSummary.totalTradingDays)
       : 0;
   const greenMonths = activeSummary.monthlyBreakdown.filter((m) => m.netPnlInr > 0).length;
+  const estCap = activeSummary.estimatedCapitalInr || 1;
+  const netReturnPct = (activeSummary.netPnlInr / estCap) * 100;
+  const avgWinPct = (activeSummary.avgWinInr / estCap) * 100;
+  const avgLossPct = (activeSummary.avgLossInr / estCap) * 100;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* Simple Header + 1-Min / 5-Min 1-Year Switcher */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
               1-Year Past Performance Report ({activeSummary.dateFrom} to {activeSummary.dateTo})
@@ -222,12 +226,12 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => void loadBacktest()}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+              className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>{loading ? 'Updating...' : 'Refresh'}</span>
@@ -235,30 +239,30 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
             <button
               type="button"
               onClick={handleDownloadCsv}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400"
+              className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Download Excel CSV</span>
+              <span>Download CSV</span>
             </button>
           </div>
         </div>
 
         {/* Switch strictly between Full 1-Year 1-Min and Full 1-Year 5-Min */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800/80">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
             <button
               type="button"
               onClick={() => {
                 setTimeframe('1m');
                 setMonthFilter('ALL');
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+              className={`flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium rounded transition-colors ${
                 timeframe === '1m'
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              1-Minute Candles ({summary1m?.totalTradingDays ?? activeSummary.totalTradingDays} Days · 1 Year)
+              1-Min ({summary1m?.totalTradingDays ?? activeSummary.totalTradingDays}d · 1 Yr)
             </button>
             <button
               type="button"
@@ -266,13 +270,13 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
                 setTimeframe('5m');
                 setMonthFilter('ALL');
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+              className={`flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium rounded transition-colors ${
                 timeframe === '5m'
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              5-Minute Candles ({summary5m?.totalTradingDays ?? activeSummary.totalTradingDays} Days · 1 Year)
+              5-Min ({summary5m?.totalTradingDays ?? activeSummary.totalTradingDays}d · 1 Yr)
             </button>
           </div>
 
@@ -300,67 +304,70 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
             ({Math.round(summary5m?.winRatePct ?? 0)}% wins).
           </p>
           <p>
-            2. <strong>How the math works:</strong> Every losing trade cuts losses early (avg{' '}
-            <strong className="text-rose-600 dark:text-rose-400">-₹{Math.round(activeSummary.avgLossInr).toLocaleString('en-IN')}</strong>), while winning trades aim for 2x–3x bigger payouts (avg{' '}
-            <strong className="text-emerald-700 dark:text-emerald-400">+₹{Math.round(activeSummary.avgWinInr).toLocaleString('en-IN')}</strong>).
+            2. <strong>How the math works on your capital (~₹{estCap.toLocaleString('en-IN')}):</strong> Every losing trade cuts losses early (avg{' '}
+            <strong className="text-rose-600 dark:text-rose-400">-₹{Math.round(activeSummary.avgLossInr).toLocaleString('en-IN')} / -{avgLossPct.toFixed(1)}%</strong>), while winning trades aim for 2x–3x bigger payouts (avg{' '}
+            <strong className="text-emerald-700 dark:text-emerald-400">+₹{Math.round(activeSummary.avgWinInr).toLocaleString('en-IN')} / +{avgWinPct.toFixed(1)}%</strong>).
           </p>
         </div>
       </section>
 
       {/* 4 Simple Report Card Boxes */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">
-            Total Profit / Loss ({activeSummary.totalTradingDays} Days · {timeframe.toUpperCase()})
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+            Total Profit / Loss ({activeSummary.totalTradingDays}d · {timeframe.toUpperCase()})
           </div>
           <div
-            className={`mt-1 text-xl font-bold font-mono tabular-nums ${
+            className={`mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums ${
               activeSummary.netPnlInr >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
             }`}
           >
             {activeSummary.netPnlInr >= 0 ? '+' : ''}₹
             {Math.round(activeSummary.netPnlInr).toLocaleString('en-IN')}
+            <span className="block sm:inline sm:ml-1.5 text-xs sm:text-sm font-semibold">
+              ({netReturnPct >= 0 ? '+' : ''}{netReturnPct.toFixed(1)}% ROI)
+            </span>
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Avg {avgDailyInr >= 0 ? '+' : ''}₹{avgDailyInr.toLocaleString('en-IN')}/day · Budget needed: ~₹{activeSummary.estimatedCapitalInr.toLocaleString('en-IN')}
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+            Avg {avgDailyInr >= 0 ? '+' : ''}₹{avgDailyInr.toLocaleString('en-IN')}/day · Cap ~₹{estCap.toLocaleString('en-IN')}
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">How Trailing SL (TSL) Helped</div>
+        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">How Trailing SL Helped</div>
           <div
-            className={`mt-1 text-xl font-bold font-mono tabular-nums ${
+            className={`mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums ${
               activeSummary.tslExtraPnlInr >= 0 ? 'text-sky-700 dark:text-sky-400' : 'text-rose-600 dark:text-rose-400'
             }`}
           >
             {activeSummary.tslExtraPnlInr >= 0 ? '+' : ''}₹
             {Math.round(activeSummary.tslExtraPnlInr).toLocaleString('en-IN')}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
             Without TSL: {activeSummary.fixed1to3NetPnlInr >= 0 ? '+' : ''}₹
             {Math.round(activeSummary.fixed1to3NetPnlInr).toLocaleString('en-IN')}
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Wins vs Losses</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {activeSummary.winningTrades} Wins · {activeSummary.losingTrades} Losses
+        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">Wins vs Losses</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            {activeSummary.winningTrades}W · {activeSummary.losingTrades}L ({Math.round(activeSummary.winRatePct)}%)
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Won {Math.round(activeSummary.winRatePct)}% of exits · Avg win +₹{Math.round(activeSummary.avgWinInr).toLocaleString('en-IN')} vs loss -₹{Math.round(activeSummary.avgLossInr).toLocaleString('en-IN')}
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+            Win +{avgWinPct.toFixed(1)}% · Loss -{avgLossPct.toFixed(1)}%
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Best Day vs Worst Day</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">Best Day vs Worst Day</div>
+          <div className="mt-1 text-base sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             <span className="text-emerald-700 dark:text-emerald-400">+₹{Math.round(activeSummary.bestDayInr).toLocaleString('en-IN')}</span>
             {' / '}
             <span className="text-rose-600 dark:text-rose-400">₹{Math.round(activeSummary.worstDayInr).toLocaleString('en-IN')}</span>
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            {greenMonths} profitable month(s) out of {activeSummary.monthlyBreakdown.length}
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+            {greenMonths} green month(s) / {activeSummary.monthlyBreakdown.length}
           </div>
         </div>
       </section>
@@ -457,15 +464,53 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
 
       {/* Month-by-Month Scorecard */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+        <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
             Month-by-Month 1-Year Scorecard ({timeframe.toUpperCase()})
           </h3>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            Click any month row to see only that month&apos;s trades below
+            Tap any month to filter trades below
           </span>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile Monthly Cards (< md) */}
+        <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800/60">
+          {activeSummary.monthlyBreakdown.map((m) => {
+            const wr = m.trades > 0 ? Math.round((m.wins / m.trades) * 100) : 0;
+            const mPct = (m.netPnlInr / estCap) * 100;
+            const selected = monthFilter === m.month;
+            return (
+              <button
+                key={`m-${m.month}`}
+                type="button"
+                onClick={() => setMonthFilter(selected ? 'ALL' : m.month)}
+                className={`w-full text-left px-3.5 py-3 flex items-center justify-between gap-3 transition-colors ${
+                  selected ? 'bg-amber-50 dark:bg-amber-500/10' : 'hover:bg-slate-50 dark:hover:bg-slate-800/30'
+                }`}
+              >
+                <div>
+                  <div className="font-mono font-semibold text-xs text-slate-900 dark:text-slate-100">
+                    {m.month} · {m.days} days
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {m.trades} exits · {m.wins} wins ({wr}%) · TSL {m.tslBoostInr >= 0 ? '+' : ''}₹{Math.round(m.tslBoostInr).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div className={`text-right font-mono tabular-nums ${m.netPnlInr >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                  <div className="text-xs font-bold">
+                    {m.netPnlInr >= 0 ? '+' : ''}₹{Math.round(m.netPnlInr).toLocaleString('en-IN')}
+                  </div>
+                  <div className="text-[11px]">
+                    {mPct >= 0 ? '+' : ''}{mPct.toFixed(1)}%
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Desktop Monthly Table (>= md) */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-xs border-collapse">
             <thead>
               <tr className="bg-slate-100 dark:bg-[#0b0f17] text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
@@ -475,12 +520,13 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
                 <th className="py-2 px-3 text-right font-medium">Wins</th>
                 <th className="py-2 px-3 text-right font-medium">Without TSL</th>
                 <th className="py-2 px-3 text-right font-medium">TSL Helped</th>
-                <th className="py-2 px-3 text-right font-medium">Final Profit / Loss</th>
+                <th className="py-2 px-3 text-right font-medium">Final Profit / Loss (%)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60 font-mono tabular-nums">
               {activeSummary.monthlyBreakdown.map((m) => {
                 const wr = m.trades > 0 ? Math.round((m.wins / m.trades) * 100) : 0;
+                const mPct = (m.netPnlInr / estCap) * 100;
                 const selected = monthFilter === m.month;
                 return (
                   <tr
@@ -503,7 +549,10 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
                       {m.tslBoostInr >= 0 ? '+' : ''}₹{Math.round(m.tslBoostInr).toLocaleString('en-IN')}
                     </td>
                     <td className={`py-2 px-3 text-right font-semibold ${m.netPnlInr >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                      {m.netPnlInr >= 0 ? '+' : ''}₹{Math.round(m.netPnlInr).toLocaleString('en-IN')}
+                      {m.netPnlInr >= 0 ? '+' : ''}₹{Math.round(m.netPnlInr).toLocaleString('en-IN')}{' '}
+                      <span className="text-[11px] opacity-90">
+                        ({mPct >= 0 ? '+' : ''}{mPct.toFixed(1)}%)
+                      </span>
                     </td>
                   </tr>
                 );
@@ -515,13 +564,13 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
 
       {/* Simple Trade-by-Trade History */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
               Every Past Trade ({filteredTrades.length} trade exits)
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Each row shows which option we bought, the buy price, the sell price, and why it closed.
+              Each entry shows buy price, sell price, % return on trade capital, and exit reason.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -530,7 +579,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
                 key={f}
                 type="button"
                 onClick={() => setFilterSide(f)}
-                className={`px-2.5 py-1 rounded border font-medium transition-colors ${
+                className={`min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded border font-medium transition-colors whitespace-nowrap ${
                   filterSide === f
                     ? 'border-amber-500 bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
                     : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -551,15 +600,53 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
               <button
                 type="button"
                 onClick={() => setMonthFilter('ALL')}
-                className="px-2.5 py-1 rounded border border-sky-400 bg-sky-50 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300 font-medium"
+                className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded border border-sky-400 bg-sky-50 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300 font-medium whitespace-nowrap"
               >
-                Show All Months (Clear {monthFilter})
+                Clear {monthFilter}
               </button>
             )}
           </div>
         </div>
 
-        <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
+        {/* Mobile Trade History Cards (< md) */}
+        <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800/60 max-h-[540px] overflow-y-auto">
+          {visibleTrades.map((t) => {
+            const pos = t.pnlInr >= 0;
+            const cost = t.entryPrice * t.qty;
+            const pct = cost > 0 ? (t.pnlInr / cost) * 100 : 0;
+            return (
+              <div key={`m-${t.id}`} className="p-3.5 space-y-1.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      #{t.id} · {t.date} · {t.resolution === '1m-actual' ? '1-Min' : '5-Min'}
+                    </div>
+                    <div className={`font-mono font-semibold truncate mt-0.5 ${t.side === 'CE' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                      {t.symbol} ({t.lots} lots)
+                    </div>
+                  </div>
+                  <div className={`text-right font-mono tabular-nums shrink-0 ${pos ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                    <div className="font-bold">
+                      {pos ? '+' : ''}₹{Math.round(t.pnlInr).toLocaleString('en-IN')}
+                    </div>
+                    <div className="text-[11px] font-semibold">
+                      {pct >= 0 ? '+' : ''}{pct.toFixed(1)}%
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
+                  <span>
+                    {t.entryTime} ₹{t.entryPrice.toFixed(1)} → {t.exitTime} ₹{t.exitPrice.toFixed(1)} (Top ₹{t.peakLtp.toFixed(0)})
+                  </span>
+                  <span className="font-sans text-slate-600 dark:text-slate-400">{plainExitLabel(t.exitReason)}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop Trade History Table (>= md) */}
+        <div className="hidden md:block overflow-x-auto max-h-[540px] overflow-y-auto">
           <table className="w-full text-xs border-collapse">
             <thead className="sticky top-0 z-10">
               <tr className="bg-slate-100 dark:bg-[#0b0f17] text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
@@ -570,13 +657,15 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
                 <th className="py-2 px-3 text-right font-medium">Lots</th>
                 <th className="py-2 px-3 text-right font-medium">Bought At</th>
                 <th className="py-2 px-3 text-right font-medium">Sold At (Peak)</th>
-                <th className="py-2 px-3 text-right font-medium">Profit / Loss</th>
+                <th className="py-2 px-3 text-right font-medium">Profit / Loss (%)</th>
                 <th className="py-2 px-3 text-left font-medium">What Happened</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60 font-mono tabular-nums">
               {visibleTrades.map((t) => {
                 const pos = t.pnlInr >= 0;
+                const cost = t.entryPrice * t.qty;
+                const pct = cost > 0 ? (t.pnlInr / cost) * 100 : 0;
                 return (
                   <tr key={t.id} className="hover:bg-slate-100/70 dark:hover:bg-slate-800/30">
                     <td className="py-2 px-3 text-slate-500">{t.id}</td>
@@ -595,8 +684,11 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
                       {t.exitTime} · ₹{t.exitPrice.toFixed(1)}{' '}
                       <span className="text-[10px] text-slate-500">(Top ₹{t.peakLtp.toFixed(0)})</span>
                     </td>
-                    <td className={`py-2 px-3 text-right font-semibold ${pos ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                      {pos ? '+' : ''}₹{Math.round(t.pnlInr).toLocaleString('en-IN')}
+                    <td className={`py-2 px-3 text-right font-semibold whitespace-nowrap ${pos ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                      {pos ? '+' : ''}₹{Math.round(t.pnlInr).toLocaleString('en-IN')}{' '}
+                      <span className="text-[11px] opacity-90">
+                        ({pct >= 0 ? '+' : ''}{pct.toFixed(1)}%)
+                      </span>
                     </td>
                     <td className="py-2 px-3 text-left font-sans text-slate-700 dark:text-slate-300">
                       {plainExitLabel(t.exitReason)}
@@ -613,7 +705,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
             <button
               type="button"
               onClick={() => setShowAllTrades(true)}
-              className="px-4 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="min-h-[42px] sm:min-h-0 px-4 py-2 sm:py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               Show All {filteredTrades.length} Trades
             </button>

@@ -187,19 +187,19 @@ export const SpotChart: React.FC<SpotChartProps> = ({
   return (
     <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
       {/* Chart Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 border-b border-slate-200 dark:border-slate-800/80">
-        <div className="flex flex-wrap items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 px-3 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
           <div>
             <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
               NSE:NIFTY50-INDEX
             </span>
-            <span className="ml-2 text-xs text-slate-600 dark:text-slate-400">
+            <span className="ml-2 text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
               {timeframe === '1m' ? '1-Minute Closed Candles' : '5-Minute Confirmation Bars'}
             </span>
           </div>
 
           {hoveredBar && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+            <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
               <span className="text-slate-500 dark:text-slate-400">{hoveredBar.timeStr} IST</span>
               <span>O <strong className="text-slate-900 dark:text-slate-100 font-medium">{hoveredBar.open.toFixed(1)}</strong></span>
               <span>H <strong className="text-slate-900 dark:text-slate-100 font-medium">{hoveredBar.high.toFixed(1)}</strong></span>
@@ -214,11 +214,11 @@ export const SpotChart: React.FC<SpotChartProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
           <button
             type="button"
             onClick={() => onTimeframeChange('1m')}
-            className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               timeframe === '1m'
                 ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -229,7 +229,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
           <button
             type="button"
             onClick={() => onTimeframeChange('5m')}
-            className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               timeframe === '5m'
                 ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -242,11 +242,12 @@ export const SpotChart: React.FC<SpotChartProps> = ({
 
       {/* SVG Canvas */}
       <div className="relative p-2 sm:p-4">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto select-none"
-          onMouseLeave={() => setHoverIdx(null)}
-        >
+        <div className="overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="w-full min-w-[580px] sm:min-w-0 h-auto select-none touch-pan-x"
+            onMouseLeave={() => setHoverIdx(null)}
+          >
           <defs>
             <pattern id="ignoredHatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
               <line x1="0" y1="0" x2="0" y2="6" stroke="#64748b" strokeWidth="1.5" strokeOpacity="0.45" />
@@ -390,6 +391,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
               <g
                 key={bar.timeStr}
                 onMouseEnter={() => setHoverIdx(idx)}
+                onTouchStart={() => setHoverIdx(idx)}
                 onClick={() => setHoverIdx(idx)}
                 className="cursor-crosshair"
               >
@@ -540,19 +542,20 @@ export const SpotChart: React.FC<SpotChartProps> = ({
               strokeDasharray="3 3"
             />
           )}
-        </svg>
+          </svg>
+        </div>
 
         {/* Chart Legend */}
-        <div className="flex flex-wrap items-center justify-between gap-4 px-2 pt-2 border-t border-slate-200 dark:border-slate-800/60 text-xs text-slate-600 dark:text-slate-400">
-          <div className="flex flex-wrap items-center gap-4">
-            <span>09:15 Bar: Hatched (Excluded)</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 px-2 pt-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>09:15 Bar: Hatched</span>
             <span aria-hidden="true">·</span>
             <span className="text-amber-700 dark:text-amber-300">Amber Box: First Red Bar</span>
             <span aria-hidden="true">·</span>
-            <span className="text-sky-700 dark:text-sky-300">Blue Ribbon: SMA-30 / SMA-31 Cloud</span>
+            <span className="text-sky-700 dark:text-sky-300">Blue Ribbon: SMA-30/31</span>
           </div>
           <span className="font-mono tabular-nums text-slate-500">
-            Closed-Candle Evaluation Only
+            <span className="sm:hidden">Swipe chart ↔ · </span>Closed-Candle Evaluation
           </span>
         </div>
       </div>

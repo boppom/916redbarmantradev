@@ -23,18 +23,23 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({ params }
   const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
   const flipCapitalInr = plannedPremium * flipLots * params.lotSize;
   const slPrice = Math.max(1, plannedPremium - params.maxRiskPts);
+  const slRiskPct = capitalRequired > 0 ? (totalRiskInr / capitalRequired) * 100 : 0;
+  const r1Pct = plannedPremium > 0 ? (params.maxRiskPts / plannedPremium) * 100 : 0;
+  const t1LevelPct = plannedPremium > 0 ? (t1Pts / plannedPremium) * 100 : 0;
+  const t2LevelPct = plannedPremium > 0 ? (t2Pts / plannedPremium) * 100 : 0;
+  const totalTargetPct = capitalRequired > 0 ? (totalTargetInr / capitalRequired) * 100 : 0;
 
   return (
-    <div className="space-y-6">
-      {/* Live Capital & SL Planner for Lot Size 65 */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800/80">
+    <div className="space-y-4 sm:space-y-6">
+      {/* Live Capital & SL Planner */}
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-4 border-b border-slate-200 dark:border-slate-800/80">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
               Capital &amp; Risk-Reward Planner (Lot Size: {params.lotSize})
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Plan exact option buying capital, max stop-loss risk, and 1:2 / 1:3 target payouts using your active toolbar settings.
+              Plan exact option buying capital, max stop-loss %, and 1:1 / 1:2 / 1:3 target % returns on your capital.
             </p>
           </div>
 
@@ -46,50 +51,50 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({ params }
               max={100}
               value={plannedPremium}
               onChange={(e) => setPlannedPremium(Math.max(1, Number(e.target.value) || 40))}
-              className="w-20 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+              className="w-24 min-h-[42px] sm:min-h-0 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
             />
           </label>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 pt-4 font-mono tabular-nums">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 pt-4 font-mono tabular-nums">
           <div>
-            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Entry Capital ({params.lots} lots = {totalQty} qty)</span>
-            <p className="text-xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Entry Capital ({params.lots} lots)</span>
+            <p className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100 mt-1">
               ₹{capitalRequired.toLocaleString('en-IN')}
             </p>
-            <p className="text-xs font-sans text-slate-500 mt-1">
-              ₹{(plannedPremium * params.lotSize).toLocaleString('en-IN')} per lot ({params.lotSize} qty)
+            <p className="text-[11px] sm:text-xs font-sans text-slate-500 mt-1">
+              100% deployed ({totalQty} qty) · 1:1 = +{r1Pct.toFixed(1)}%
             </p>
           </div>
 
           <div>
-            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Max Stop-Loss Risk ({params.maxRiskPts} pts)</span>
-            <p className="text-xl font-bold text-rose-600 dark:text-rose-400 mt-1">
-              -₹{totalRiskInr.toLocaleString('en-IN')}
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Max SL Risk ({params.maxRiskPts} pts)</span>
+            <p className="text-lg sm:text-xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+              -₹{totalRiskInr.toLocaleString('en-IN')} <span className="text-sm font-semibold">(-{slRiskPct.toFixed(1)}%)</span>
             </p>
-            <p className="text-xs font-sans text-slate-500 mt-1">
-              Option SL at ₹{slPrice.toFixed(2)} (-₹{riskPerLotInr.toLocaleString('en-IN')} / lot)
+            <p className="text-[11px] sm:text-xs font-sans text-slate-500 mt-1">
+              SL at ₹{slPrice.toFixed(2)} (-₹{riskPerLotInr.toLocaleString('en-IN')}/lot)
             </p>
           </div>
 
           <div>
-            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Target 1 (1:2 RR · +{t1Pts} pts)</span>
-            <p className="text-xl font-bold text-sky-600 dark:text-sky-400 mt-1">
-              +₹{t1ProfitInr.toLocaleString('en-IN')}
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Target 1 (1:2 · +{t1Pts} pts)</span>
+            <p className="text-lg sm:text-xl font-bold text-sky-600 dark:text-sky-400 mt-1">
+              +₹{t1ProfitInr.toLocaleString('en-IN')} <span className="text-sm font-semibold">(+{t1LevelPct.toFixed(1)}%)</span>
             </p>
-            <p className="text-xs font-sans text-slate-500 mt-1">
+            <p className="text-[11px] sm:text-xs font-sans text-slate-500 mt-1">
               Book {t1Lots} lot(s) at ₹{(plannedPremium + t1Pts).toFixed(2)}; trail rest to cost
             </p>
           </div>
 
           <div>
-            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Full T1 + T2 Payout (1:3 RR)</span>
-            <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-              +₹{totalTargetInr.toLocaleString('en-IN')}
+            <span className="text-xs font-sans text-slate-600 dark:text-slate-400">Full T1 + T2 (1:3)</span>
+            <p className="text-lg sm:text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+              +₹{totalTargetInr.toLocaleString('en-IN')} <span className="text-sm font-semibold">(+{totalTargetPct.toFixed(1)}%)</span>
             </p>
-            <p className="text-xs font-sans text-slate-500 mt-1">
+            <p className="text-[11px] sm:text-xs font-sans text-slate-500 mt-1">
               {t2Lots > 0
-                ? `Final ${t2Lots} lot at ₹${(plannedPremium + t2Pts).toFixed(2)} (+₹${t2ProfitInr.toLocaleString('en-IN')})`
+                ? `Final ${t2Lots} lot at ₹${(plannedPremium + t2Pts).toFixed(2)} (+${t2LevelPct.toFixed(1)}%)`
                 : `Single lot full exit at T1`}
             </p>
           </div>

@@ -5,6 +5,7 @@ interface CopySymbolButtonProps {
   text: string;
   label?: string;
   compact?: boolean;
+  darkSurface?: boolean;
   className?: string;
 }
 
@@ -12,6 +13,7 @@ export const CopySymbolButton: React.FC<CopySymbolButtonProps> = ({
   text,
   label,
   compact = false,
+  darkSurface = false,
   className = '',
 }) => {
   const [copied, setCopied] = useState(false);
@@ -46,15 +48,19 @@ export const CopySymbolButton: React.FC<CopySymbolButtonProps> = ({
       onClick={handleCopy}
       title={`Copy ${text} for broker terminal`}
       className={`inline-flex items-center gap-1 rounded border transition-colors whitespace-nowrap shrink-0 ${
-        compact ? 'px-1.5 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'
+        compact ? 'px-2 py-1 sm:px-1.5 sm:py-0.5 text-[11px] min-h-[32px] sm:min-h-0' : 'px-3 py-1.5 sm:px-2.5 sm:py-1 text-xs min-h-[40px] sm:min-h-0'
       } ${
         copied
-          ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-300'
+          ? darkSurface
+            ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+            : 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-300'
+          : darkSurface
+          ? 'bg-slate-800 border-slate-600 text-slate-100 hover:border-amber-400'
           : 'bg-slate-100 border-slate-300 text-slate-700 hover:border-slate-400 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-300 dark:hover:border-slate-500 dark:hover:text-white'
       } ${className}`}
     >
       {copied ? (
-        <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+        <Check className={`w-3 h-3 ${darkSurface ? 'text-emerald-300' : 'text-emerald-600 dark:text-emerald-400'}`} />
       ) : (
         <Copy className="w-3 h-3" />
       )}

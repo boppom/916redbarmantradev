@@ -663,9 +663,15 @@ export function runSimulationUpToStep(
   };
 
   const recordedQuotes = liveChainOverride?.recordedMinuteQuotes;
-  const getOptLtp = (sym: string, spotPrice: number, timeStr: string, useLiveChain = false): number => {
+  const getOptLtp = (
+    sym: string,
+    spotPrice: number,
+    timeStr: string,
+    useLiveChain = false,
+    preferLiveTick = false
+  ): number => {
     const { strike, side } = parseStrikeFromSymbol(sym, params.expiryPrefix);
-    if (useLiveChain) {
+    if (preferLiveTick && useLiveChain) {
       const liveLtp = getLiveChainQuote(strike, side);
       if (liveLtp !== null && liveLtp > 0) return liveLtp;
     }
@@ -673,6 +679,10 @@ export function runSimulationUpToStep(
     if (recorded) {
       const recVal = side === 'CE' ? recorded.ceLtp : recorded.peLtp;
       if (recVal > 0) return recVal;
+    }
+    if (useLiveChain) {
+      const liveLtp = getLiveChainQuote(strike, side);
+      if (liveLtp !== null && liveLtp > 0) return liveLtp;
     }
     return getCalibratedGreeks(spotPrice, strike, side, timeStr).price;
   };
@@ -1193,7 +1203,7 @@ export function runSimulationUpToStep(
 
   // Refresh live unrealized P&L & preview TSL ratchet on activePos
   if (activePos) {
-    const ltp = getOptLtp(activePos.symbol, valuationSpot, latestBar.timeStr, true);
+    const ltp = getOptLtp(activePos.symbol, valuationSpot, latestBar.timeStr, true, true);
     activePos.currentLtp = ltp;
     activePos.peakLtp = Math.max(activePos.peakLtp, ltp);
     if (params.enableLastLotTsl !== false && activePos.tslActive) {
@@ -1245,6 +1255,14 @@ export function runSimulationUpToStep(
     expiryDateStr
   );
 
+  const uniqueAlerts: StrategyAlert[] = [];
+  const seenAlertIds = new Set<string>();
+  for (const a of alerts) {
+    if (seenAlertIds.has(a.id)) continue;
+    seenAlertIds.add(a.id);
+    uniqueAlerts.push(a);
+  }
+
   return {
     stepIndex: clampedStep,
     totalSessionBars: sessionAll.length,
@@ -1275,14 +1293,14 @@ export function runSimulationUpToStep(
     remainingDteDays,
     activePosition: activePos,
     closedTrades,
-    alerts,
+    alerts: uniqueAlerts,
     totalRealizedPnl,
     totalUnrealizedPnl,
     ceLiveLtp: selectedStrikes
-      ? getOptLtp(selectedStrikes.ceSymbol, valuationSpot, latestBar.timeStr, true)
+      ? getOptLtp(selectedStrikes.ceSymbol, valuationSpot, latestBar.timeStr, true, true)
       : null,
     peLiveLtp: selectedStrikes
-      ? getOptLtp(selectedStrikes.peSymbol, valuationSpot, latestBar.timeStr, true)
+      ? getOptLtp(selectedStrikes.peSymbol, valuationSpot, latestBar.timeStr, true, true)
       : null,
     ceCandles,
     peCandles,

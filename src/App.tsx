@@ -12,6 +12,14 @@ import {
   VolumeX,
   Sun,
   Moon,
+  Activity,
+  BookOpen,
+  BarChart3,
+  Wallet,
+  Code2,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import scannerSource from '../python/nifty_916_scanner.py?raw';
 import {
@@ -96,6 +104,7 @@ export default function App() {
   const [csvError, setCsvError] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
+  const [showMobileControls, setShowMobileControls] = useState<boolean>(false);
 
   const [params, setParams] = useState<StrategyParams>({
     expiryPrefix: initialExpiry.prefix,
@@ -245,7 +254,17 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const prevStepRef = useRef<number>(TOTAL_SESSION_BARS);
-  const prevLiveAlertIdRef = useRef<string | null>(null);
+  const playedReplayAlertsRef = useRef<Set<string>>(new Set());
+  const playedLiveAlertsRef = useRef<{ date: string | null; ids: Set<string> }>({
+    date: null,
+    ids: new Set(),
+  });
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  const voiceEnabledRef = useRef<boolean>(voiceEnabled);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    voiceEnabledRef.current = voiceEnabled;
+  }, [soundEnabled, voiceEnabled]);
 
   const hasLiveTodayBars = Boolean(liveFeed && liveFeed.closedBars.length > 0);
   const isUsingLiveBars =
@@ -314,12 +333,12 @@ export default function App() {
     });
   }, [isUsingLiveBars, liveFeed, snapshot.closedTrades]);
 
-  // Trigger distinct sound & voice cues on replay step advance
+  // Trigger distinct sound & voice cues on replay step advance (play each alert id at most once per run)
   useEffect(() => {
     if (isUsingLiveBars) return;
     if (stepIndex > prevStepRef.current) {
       const currentAlerts = snapshot.alerts.filter(
-        (a) => a.timeStr === snapshot.currentTimeStr
+        (a) => a.timeStr === snapshot.currentTimeStr && !playedReplayAlertsRef.current.has(a.id)
       );
       if (currentAlerts.length > 0) {
         const priority =
@@ -330,33 +349,76 @@ export default function App() {
               a.category === 'TARGET' ||
               a.category === 'EXIT'
           ) ?? currentAlerts[0];
-        playStrategyAlertSound(priority, soundEnabled, voiceEnabled);
+        for (const a of currentAlerts) {
+          playedReplayAlertsRef.current.add(a.id);
+        }
+        playStrategyAlertSound(priority, soundEnabledRef.current, voiceEnabledRef.current);
       }
     }
     prevStepRef.current = stepIndex;
-  }, [isUsingLiveBars, stepIndex, snapshot.alerts, snapshot.currentTimeStr, soundEnabled, voiceEnabled]);
+  }, [isUsingLiveBars, stepIndex, snapshot.alerts, snapshot.currentTimeStr]);
 
-  // Trigger sound & voice cues when a new live closed candle produces a new top alert
+  // Trigger sound & voice cues when a new live closed candle produces an unseen alert (never repeat same alert id)
   useEffect(() => {
-    if (!isUsingLiveBars || snapshot.alerts.length === 0) return;
-    const newest = snapshot.alerts[0];
-    if (prevLiveAlertIdRef.current === null) {
-      prevLiveAlertIdRef.current = newest.id;
+    if (!isUsingLiveBars || !liveFeed || snapshot.alerts.length === 0) return;
+    const today = liveFeed.todayDateIst;
+
+    // On first live hydration for this date, load saved played IDs and seed existing history without replaying
+    if (playedLiveAlertsRef.current.date !== today) {
+      const restored = new Set<string>();
+      try {
+        const raw = window.localStorage.getItem('nifty916-played-alerts-v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as { date?: string; ids?: string[] };
+          if (parsed.date === today && Array.isArray(parsed.ids)) {
+            for (const id of parsed.ids) restored.add(id);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      for (const a of snapshot.alerts) {
+        restored.add(a.id);
+      }
+      playedLiveAlertsRef.current = { date: today, ids: restored };
+      try {
+        window.localStorage.setItem(
+          'nifty916-played-alerts-v1',
+          JSON.stringify({ date: today, ids: Array.from(restored) })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
       return;
     }
-    if (newest.id !== prevLiveAlertIdRef.current) {
-      prevLiveAlertIdRef.current = newest.id;
-      if (
-        newest.category === 'SWEEP' ||
-        newest.category === 'SIGNAL' ||
-        newest.category === 'TARGET' ||
-        newest.category === 'EXIT' ||
-        newest.category === 'LOCK'
-      ) {
-        playStrategyAlertSound(newest, soundEnabled, voiceEnabled);
-      }
+
+    const unseen = snapshot.alerts.filter((a) => !playedLiveAlertsRef.current.ids.has(a.id));
+    if (unseen.length === 0) return;
+
+    for (const a of unseen) {
+      playedLiveAlertsRef.current.ids.add(a.id);
     }
-  }, [isUsingLiveBars, snapshot.alerts, soundEnabled, voiceEnabled]);
+    try {
+      window.localStorage.setItem(
+        'nifty916-played-alerts-v1',
+        JSON.stringify({ date: today, ids: Array.from(playedLiveAlertsRef.current.ids) })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+
+    const triggerable = unseen.find(
+      (a) =>
+        a.category === 'SWEEP' ||
+        a.category === 'SIGNAL' ||
+        a.category === 'TARGET' ||
+        a.category === 'EXIT' ||
+        a.category === 'LOCK'
+    );
+    if (triggerable) {
+      playStrategyAlertSound(triggerable, soundEnabledRef.current, voiceEnabledRef.current);
+    }
+  }, [isUsingLiveBars, liveFeed, snapshot.alerts]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -388,11 +450,13 @@ export default function App() {
 
   const handleReset = () => {
     setIsPlaying(false);
+    playedReplayAlertsRef.current.clear();
     setStepIndex(1);
   };
 
   const handleTogglePlay = () => {
     if (stepIndex >= maxSteps) {
+      playedReplayAlertsRef.current.clear();
       setStepIndex(1);
       setIsPlaying(true);
     } else {
@@ -459,6 +523,7 @@ export default function App() {
 
   const clearCustomCsv = () => {
     setIsPlaying(false);
+    playedReplayAlertsRef.current.clear();
     setCustomBars(undefined);
     setCustomCsvName(null);
     setCsvError(null);
@@ -507,11 +572,29 @@ export default function App() {
   const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
   const marginBufferInr = Math.round(refPremium * flipLots * params.lotSize * 1.25);
 
+  const slRiskPct = capitalRequired > 0 ? -(maxSlRiskInr / capitalRequired) * 100 : 0;
+  const t1LevelPct = refPremium > 0 ? ((params.maxRiskPts * 2) / refPremium) * 100 : 0;
+  const t2LevelPct = refPremium > 0 ? ((params.maxRiskPts * 3) / refPremium) * 100 : 0;
+  const blendedTargetPct = capitalRequired > 0 ? (fullTargetInr / capitalRequired) * 100 : 0;
+
+  const uniqueClosedCount = new Set(
+    displayedClosedTrades.map((t) => `${t.tradeId}-${t.entryTime}-${t.side}`)
+  ).size;
+  const closedCostSum = displayedClosedTrades.reduce((acc, t) => acc + t.entryPrice * t.qty, 0);
+  const avgClosedCapital = uniqueClosedCount > 0 ? closedCostSum / uniqueClosedCount : 0;
+  const sessionCapitalBasis =
+    avgClosedCapital > 0
+      ? Math.round(avgClosedCapital)
+      : snapshot.activePosition
+      ? Math.round(snapshot.activePosition.entryPrice * totalQty)
+      : capitalRequired;
+  const sessionPnlPct = sessionCapitalBasis > 0 ? (netPnl / sessionCapitalBasis) * 100 : 0;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0b0f17] dark:text-slate-100 flex flex-col transition-colors">
-      {/* Top Bar Contract: Desktop 3 zones separated by gap-8; Mobile shows visible wrapped nav row */}
+      {/* Top Bar Contract: Compact single-row header on all screen sizes (<= 56px) */}
       <header className="border-b border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-[#0b0f17]/95 backdrop-blur sticky top-0 z-30">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3 md:gap-8">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-3 md:gap-8">
           {/* Zone 1: Single text element wordmark */}
           <a
             href="#terminal"
@@ -588,7 +671,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleDownloadPython}
-              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 min-h-[36px] sm:min-h-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="sm:hidden">Python .py</span>
@@ -596,81 +679,19 @@ export default function App() {
             </button>
           </div>
         </div>
-
-        {/* Mobile Navigation Strip: Always visible below top row on screens < md */}
-        <nav
-          aria-label="Mobile navigation"
-          className="md:hidden border-t border-slate-200 dark:border-slate-800/80 px-3 py-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium bg-slate-50/90 dark:bg-[#0e1420]"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab('terminal')}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
-              activeTab === 'terminal'
-                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
-                : 'border-transparent text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Terminal
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('journal')}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
-              activeTab === 'journal'
-                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
-                : 'border-transparent text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Trade Journal
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('backtest')}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
-              activeTab === 'backtest'
-                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
-                : 'border-transparent text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            1-Yr Backtest
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('guide')}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
-              activeTab === 'guide'
-                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
-                : 'border-transparent text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Strategy &amp; Capital
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('python')}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap ${
-              activeTab === 'python'
-                ? 'border-amber-500 text-slate-900 dark:border-amber-400 dark:text-slate-100 font-semibold'
-                : 'border-transparent text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Python Source
-          </button>
-        </nav>
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-24 md:pb-6 space-y-3.5 sm:space-y-5">
         {/* Session Mode (Market Live vs Market Closed), Current Week Expiry & Theme Bar */}
-        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-3.5 sm:px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
-          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-3 sm:px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 sm:gap-4">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
             {/* Market Live vs Market Closed Tab Switch */}
             <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setMarketTab('live')}
-                className={`flex-1 sm:flex-initial px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   marketTab === 'live'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -681,13 +702,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMarketTab('closed_replay')}
-                className={`flex-1 sm:flex-initial px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   marketTab === 'closed_replay'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                Market Closed · Trial Replay
+                Trial Replay
               </button>
             </div>
 
@@ -713,7 +734,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-4">
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 sm:gap-4">
             {/* Current Week Expiry Display + Holiday Override */}
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-600 dark:text-slate-400">
@@ -730,7 +751,7 @@ export default function App() {
                   }));
                 }}
                 aria-label="Current week Nifty expiry prefix"
-                className="w-28 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-xs focus:outline-none focus:border-amber-500"
+                className="w-28 min-h-[38px] sm:min-h-0 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-base sm:text-xs focus:outline-none focus:border-amber-500"
               />
             </div>
 
@@ -739,7 +760,7 @@ export default function App() {
               type="button"
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
               aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-[#0b0f17] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-[#0b0f17] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
             >
               {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-700" />}
               <span>{isDark ? 'Light Mode' : 'Dark Mode'}</span>
@@ -818,11 +839,11 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
                 <button
                   type="button"
                   onClick={() => setLiveScanActive((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     liveScanActive
                       ? 'bg-emerald-600 text-white hover:bg-emerald-500'
                       : 'bg-slate-200 text-slate-800 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
@@ -835,7 +856,7 @@ export default function App() {
                   type="button"
                   onClick={() => void fetchLiveMarket()}
                   disabled={liveLoading}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${liveLoading ? 'animate-spin' : ''}`} />
                   <span>{liveLoading ? 'Scanning...' : 'Scan Now'}</span>
@@ -844,36 +865,36 @@ export default function App() {
             </div>
 
             {/* 4-Step Live Strategy Progress Checklist */}
-            <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 text-xs">
+            <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/80 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 text-[11px] sm:text-xs">
               <div className="text-slate-700 dark:text-slate-300">
-                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">1. 09:15 Filter:</span>{' '}
-                {snapshot.sessionCandles.length >= 1 ? 'Ignored ✓' : 'Waiting 09:15 close'}
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">1. 09:15:</span>{' '}
+                {snapshot.sessionCandles.length >= 1 ? 'Ignored ✓' : 'Waiting close'}
               </div>
               <div className="text-slate-700 dark:text-slate-300">
                 <span className={snapshot.redBar1m ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
-                  2. First Red Bar:
+                  2. Red Bar:
                 </span>{' '}
-                {snapshot.redBar1m ? `Locked ${snapshot.redBar1m.barTime} ✓` : 'Scanning 09:16+...'}
+                {snapshot.redBar1m ? `Locked ${snapshot.redBar1m.barTime} ✓` : 'Scanning...'}
               </div>
-              <div className="text-slate-700 dark:text-slate-300">
+              <div className="text-slate-700 dark:text-slate-300 truncate">
                 <span className={snapshot.selectedStrikes ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 font-semibold'}>
                   3.{' '}
                   {snapshot.optionChainSource === 'FYERS_LIVE'
-                    ? 'Fyers Live:'
+                    ? 'Fyers:'
                     : snapshot.optionChainSource === 'NSE_LIVE'
-                    ? `NSE Live (IV ${snapshot.impliedIvUsed.toFixed(1)}%):`
-                    : `Est. (VIX ${snapshot.indiaVixUsed.toFixed(1)}%):`}
+                    ? `NSE (${snapshot.impliedIvUsed.toFixed(1)}%):`
+                    : `Est (${snapshot.indiaVixUsed.toFixed(1)}%):`}
                 </span>{' '}
                 {snapshot.selectedStrikes
-                  ? `${snapshot.selectedStrikes.ceStrike}CE / ${snapshot.selectedStrikes.peStrike}PE ✓`
-                  : 'Pending Red Bar'}
+                  ? `${snapshot.selectedStrikes.ceStrike}/${snapshot.selectedStrikes.peStrike} ✓`
+                  : 'Pending'}
               </div>
               <div className="text-slate-700 dark:text-slate-300">
-                <span className="text-sky-700 dark:text-sky-400 font-semibold">4. Signal Watch:</span>{' '}
+                <span className="text-sky-700 dark:text-sky-400 font-semibold">4. Signal:</span>{' '}
                 {snapshot.activePosition
-                  ? `Active ${snapshot.activePosition.side} Leg`
+                  ? `Active ${snapshot.activePosition.side}`
                   : snapshot.redBar1m
-                  ? 'Watching 1m closes...'
+                  ? 'Watching 1m...'
                   : 'Standby'}
               </div>
             </div>
@@ -881,67 +902,69 @@ export default function App() {
         )}
 
         {/* Simulation Playback & Strategy Parameters Toolbar */}
-        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-4">
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-3 sm:px-4 py-3 space-y-3">
+          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 sm:gap-4">
             {/* Playback Controls (shown in Trial Replay or when Live feed hasn't loaded; shows live summary when live) */}
             {isUsingLiveBars ? (
-              <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                  Live Session Mode ({liveFeed?.todayDateIst})
+                  Live Session ({liveFeed?.todayDateIst})
                 </span>
                 <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                  Evaluated up to {snapshot.currentTimeStr} IST ({snapshot.sessionCandles.length} closed bars)
+                  Up to {snapshot.currentTimeStr} IST ({snapshot.sessionCandles.length} bars)
                 </span>
               </div>
             ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                title="Auto-stream closed 1-minute candles from 09:15 to 09:45 IST"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0"
-              >
-                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                <span>{isPlaying ? 'Pause' : stepIndex >= maxSteps ? 'Replay Session' : 'Stream 1m'}</span>
-              </button>
+            <div className="space-y-2 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  title="Auto-stream closed 1-minute candles from 09:15 to 09:45 IST"
+                  className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>{isPlaying ? 'Pause' : stepIndex >= maxSteps ? 'Replay Session' : 'Stream 1m'}</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setStepIndex((s) => Math.min(maxSteps, s + 1));
-                }}
-                disabled={stepIndex >= maxSteps}
-                title="Advance simulation by exactly one closed 1-minute candle"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
-              >
-                <SkipForward className="w-3.5 h-3.5" />
-                <span>Step +1m</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setStepIndex((s) => Math.min(maxSteps, s + 1));
+                  }}
+                  disabled={stepIndex >= maxSteps}
+                  title="Advance simulation by exactly one closed 1-minute candle"
+                  className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>Step +1m</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setStepIndex(maxSteps);
-                }}
-                disabled={stepIndex >= maxSteps}
-                title="Fast-forward the entire morning session to 09:45 IST"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
-              >
-                <FastForward className="w-3.5 h-3.5" />
-                <span>Run to 09:45</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setStepIndex(maxSteps);
+                  }}
+                  disabled={stepIndex >= maxSteps}
+                  title="Fast-forward the entire morning session to 09:45 IST"
+                  className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                  <span>Run to 09:45</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+              </div>
 
               <div className="flex items-center gap-2.5 w-full sm:w-auto sm:ml-2 sm:pl-3 sm:border-l border-slate-200 dark:border-slate-800 pt-1 sm:pt-0">
                 <input
@@ -954,7 +977,7 @@ export default function App() {
                     setStepIndex(Number(e.target.value));
                   }}
                   aria-label="Simulation candle time scrubber"
-                  className="flex-1 sm:w-36 accent-amber-500 cursor-pointer"
+                  className="flex-1 sm:w-36 accent-amber-500 cursor-pointer h-6"
                 />
                 <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
                   {snapshot.currentTimeStr} IST ({stepIndex}/{maxSteps})
@@ -963,9 +986,24 @@ export default function App() {
             </div>
             )}
 
+            {/* Mobile Toggle for Strategy Parameters & Audio (keeps charts above fold on phones) */}
+            <button
+              type="button"
+              onClick={() => setShowMobileControls((v) => !v)}
+              className="md:hidden w-full min-h-[44px] px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0b0f17] flex items-center justify-between gap-2 text-xs font-medium text-slate-800 dark:text-slate-200"
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <SlidersHorizontal className="w-4 h-4 text-amber-500 shrink-0" />
+                <span className="truncate">
+                  Settings: {params.lots} lots · SL {params.maxRiskPts}pt · {(params.maxTradesPerDay ?? 2) === 0 ? 'Unlim' : `${params.maxTradesPerDay ?? 2}/day`} · {soundEnabled ? 'Sound ON' : 'Muted'}
+                </span>
+              </span>
+              {showMobileControls ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+            </button>
+
             {/* Strategy Parameters & CSV Loader */}
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+            <div className={`${showMobileControls ? 'grid' : 'hidden'} md:flex grid-cols-2 sm:flex-wrap items-center gap-2.5 sm:gap-3 text-xs`}>
+              <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
                 <span>Lots</span>
                 <input
                   type="number"
@@ -975,11 +1013,11 @@ export default function App() {
                   onChange={(e) =>
                     setParams((p) => ({ ...p, lots: Math.max(1, Number(e.target.value) || 1) }))
                   }
-                  className="w-14 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+                  className="w-full sm:w-14 min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
                 />
               </label>
 
-              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+              <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
                 <span>Lot Size</span>
                 <input
                   type="number"
@@ -990,11 +1028,11 @@ export default function App() {
                     lotSizeManuallyEditedRef.current = true;
                     setParams((p) => ({ ...p, lotSize: Math.max(1, Number(e.target.value) || 65) }));
                   }}
-                  className="w-16 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+                  className="w-full sm:w-16 min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
                 />
               </label>
 
-              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+              <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
                 <span>Max SL (pts)</span>
                 <input
                   type="number"
@@ -1007,11 +1045,11 @@ export default function App() {
                       maxRiskPts: Math.max(5, Number(e.target.value) || 15),
                     }))
                   }
-                  className="w-14 px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+                  className="w-full sm:w-14 min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
                 />
               </label>
 
-              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+              <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
                 <span>Max Trades</span>
                 <select
                   value={params.maxTradesPerDay ?? 2}
@@ -1021,7 +1059,7 @@ export default function App() {
                     if (isUsingLiveBars) handleResetLiveJournal();
                   }}
                   aria-label="Maximum trades per day"
-                  className="px-2 py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-base sm:text-xs focus:outline-none focus:border-amber-500"
                 >
                   <option value={1}>1 / day</option>
                   <option value={2}>2 / day</option>
@@ -1033,13 +1071,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setParams((p) => ({ ...p, enable2xFlip: !p.enable2xFlip }))}
-                className={`px-3 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   params.enable2xFlip
                     ? 'bg-amber-50 border-amber-300 text-amber-800 dark:bg-amber-500/15 dark:border-amber-400/50 dark:text-amber-300'
                     : 'bg-slate-100 border-slate-300 text-slate-700 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                2x Sweep Flip: {params.enable2xFlip ? 'ON' : 'OFF'}
+                2x Flip: {params.enable2xFlip ? 'ON' : 'OFF'}
               </button>
 
               <button
@@ -1048,7 +1086,7 @@ export default function App() {
                   setParams((p) => ({ ...p, enableLastLotTsl: !(p.enableLastLotTsl !== false) }))
                 }
                 title="Trail last 1 lot past 1:3 Target using Profit-Lock TSL instead of exiting at 1:3"
-                className={`px-3 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   params.enableLastLotTsl !== false
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-300'
                     : 'bg-slate-100 border-slate-300 text-slate-700 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1060,7 +1098,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSoundEnabled((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   soundEnabled
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-300'
                     : 'bg-slate-100 border-slate-300 text-slate-600 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1073,7 +1111,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setVoiceEnabled((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[42px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   voiceEnabled && soundEnabled
                     ? 'bg-sky-50 border-sky-300 text-sky-800 dark:bg-sky-500/15 dark:border-sky-500/40 dark:text-sky-300'
                     : 'bg-slate-100 border-slate-300 text-slate-600 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1085,7 +1123,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => playCue('CE_ENTRY', voiceEnabled, 'CE Buy entry triggered')}
-                className="px-2.5 py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+                className="min-h-[42px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
               >
                 Test Entry
               </button>
@@ -1095,7 +1133,7 @@ export default function App() {
                 onClick={() =>
                   playCue('SWEEP', voiceEnabled, 'Liquidity sweep reversal alert. Flip to CE')
                 }
-                className="px-2.5 py-1.5 rounded-md border border-slate-300 text-amber-700 hover:bg-slate-100 dark:border-slate-700 dark:text-amber-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+                className="min-h-[42px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-md border border-slate-300 text-amber-700 hover:bg-slate-100 dark:border-slate-700 dark:text-amber-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
               >
                 Test Sweep
               </button>
@@ -1111,7 +1149,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={clearCustomCsv}
-                  className="px-3 py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+                  className="col-span-2 min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
                 >
                   Using {customCsvName} · Reset Dataset
                 </button>
@@ -1119,7 +1157,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+                  className="col-span-2 min-h-[42px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>Load 1m CSV</span>
@@ -1133,79 +1171,80 @@ export default function App() {
           )}
         </section>
 
-        {/* Top 4-Column Summary Metrics Row */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Top 4-Column Summary Metrics Row (2x2 compact on mobile, 4-col on desktop) */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {/* KPI 1: Nifty Spot & SMA Cloud */}
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-              <span>{isUsingLiveBars ? 'Nifty 50 Live Spot' : 'Nifty 50 Spot'}</span>
-              <span>
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+              <span className="truncate">{isUsingLiveBars ? 'Nifty Live Spot' : 'Nifty 50 Spot'}</span>
+              <span className="shrink-0">
                 {isUsingLiveBars && liveFeed
-                  ? `Tick ${liveFeed.lastTickIst} IST`
-                  : `${snapshot.currentTimeStr} IST`}
+                  ? `${liveFeed.lastTickIst}`
+                  : `${snapshot.currentTimeStr}`}
               </span>
             </div>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
-              <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            <div className="mt-1 flex flex-wrap items-baseline justify-between gap-1">
+              <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {snapshot.spotClose.toFixed(2)}
               </span>
               <span
-                className={`text-xs font-medium ${
+                className={`text-[11px] sm:text-xs font-medium ${
                   aboveCloud ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
                 }`}
               >
-                {aboveCloud ? 'Above SMA Cloud' : 'Below SMA Cloud'}
+                {aboveCloud ? 'Above SMA' : 'Below SMA'}
               </span>
             </div>
-            <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              SMA-30 {snapshot.sma30.toFixed(1)} · SMA-31 {snapshot.sma31.toFixed(1)}
+            <div className="mt-1.5 text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
+              SMA30 {snapshot.sma30.toFixed(0)} · 31 {snapshot.sma31.toFixed(0)}
             </div>
           </div>
 
+          {/* KPI 4 placed 2nd on mobile / 4th on desktop? Keep visual desktop order, clean 2x2 on mobile */}
           {/* KPI 2: 1-Min & 5-Min First Red Bar */}
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-              <span>1-Min First Red Bar</span>
-              <span>{snapshot.redBar1m ? `Locked ${snapshot.redBar1m.barTime}` : 'Scanning'}</span>
+          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+              <span className="truncate">1m Red Bar</span>
+              <span className="shrink-0">{snapshot.redBar1m ? `${snapshot.redBar1m.barTime}` : 'Scanning'}</span>
             </div>
             {snapshot.redBar1m ? (
               <>
-                <div className="mt-1.5 text-sm font-semibold font-mono tabular-nums text-amber-700 dark:text-amber-300">
-                  H {snapshot.redBar1m.high.toFixed(1)} · M {snapshot.redBar1m.mid.toFixed(1)} · L{' '}
-                  {snapshot.redBar1m.low.toFixed(1)}
+                <div className="mt-1 text-xs sm:text-sm font-semibold font-mono tabular-nums text-amber-700 dark:text-amber-300 leading-snug">
+                  H {snapshot.redBar1m.high.toFixed(0)} · M {snapshot.redBar1m.mid.toFixed(0)} · L{' '}
+                  {snapshot.redBar1m.low.toFixed(0)}
                 </div>
-                <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <div className="mt-1.5 text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
                   {snapshot.redBar5m
-                    ? `5m RB (${snapshot.redBar5m.barTime}): ${snapshot.redBar5m.high.toFixed(1)} / ${snapshot.redBar5m.low.toFixed(1)}`
-                    : '5m Filter: Pending 09:20+ close'}
+                    ? `5m (${snapshot.redBar5m.barTime}): ${snapshot.redBar5m.high.toFixed(0)}/${snapshot.redBar5m.low.toFixed(0)}`
+                    : '5m: Pending 09:20+'}
                 </div>
               </>
             ) : (
               <>
-                <div className="mt-1.5 text-sm font-medium text-slate-700 dark:text-slate-300">
-                  Waiting for Close &lt; Open
+                <div className="mt-1 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Wait Close &lt; Open
                 </div>
-                <div className="mt-2 text-xs text-slate-500">
-                  09:15 opening candle strictly excluded
+                <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500">
+                  09:15 excluded
                 </div>
               </>
             )}
           </div>
 
           {/* KPI 3: ₹40 Rule Selected Strikes */}
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-            <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <span>
+          <div className="col-span-2 sm:col-span-1 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+              <span className="truncate">
                 {params.customCeStrike || params.customPeStrike
                   ? `Pinned Strikes (${params.expiryPrefix})`
-                  : `₹40 Rule Strikes (${params.expiryPrefix})`}
+                  : `₹40 Strikes (${params.expiryPrefix})`}
               </span>
               <span className="truncate">
                 {snapshot.optionChainSource === 'FYERS_LIVE'
                   ? 'Fyers Live'
                   : snapshot.optionChainSource === 'NSE_LIVE'
-                  ? `NSE Live · IV ${snapshot.impliedIvUsed.toFixed(1)}%`
-                  : `Est. VIX ${snapshot.indiaVixUsed.toFixed(1)}% · ${snapshot.remainingDteDays.toFixed(1)} DTE`}
+                  ? `NSE · IV ${snapshot.impliedIvUsed.toFixed(1)}%`
+                  : `Est VIX ${snapshot.indiaVixUsed.toFixed(1)}%`}
               </span>
             </div>
             {snapshot.selectedStrikes ? (
@@ -1219,10 +1258,10 @@ export default function App() {
                   </div>
                   <div className="flex items-baseline gap-1.5 shrink-0">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.ceEntryScanLtp.toFixed(2)}
+                      @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.ceEntryScanLtp.toFixed(1)}
                     </span>
                     <span className="text-slate-900 dark:text-slate-100 font-semibold">
-                      Now ₹{(snapshot.ceLiveLtp ?? snapshot.selectedStrikes.ceEntryScanLtp).toFixed(2)}
+                      Now ₹{(snapshot.ceLiveLtp ?? snapshot.selectedStrikes.ceEntryScanLtp).toFixed(1)}
                     </span>
                   </div>
                 </div>
@@ -1235,111 +1274,125 @@ export default function App() {
                   </div>
                   <div className="flex items-baseline gap-1.5 shrink-0">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.peEntryScanLtp.toFixed(2)}
+                      @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.peEntryScanLtp.toFixed(1)}
                     </span>
                     <span className="text-slate-900 dark:text-slate-100 font-semibold">
-                      Now ₹{(snapshot.peLiveLtp ?? snapshot.selectedStrikes.peEntryScanLtp).toFixed(2)}
+                      Now ₹{(snapshot.peLiveLtp ?? snapshot.selectedStrikes.peEntryScanLtp).toFixed(1)}
                     </span>
                   </div>
                 </div>
               </div>
             ) : (
               <div className="mt-1.5 text-xs text-slate-500 leading-relaxed">
-                Live option feed will lock CE &amp; PE strikes once First Red Bar forms.
+                Locks CE &amp; PE strikes once First Red Bar forms.
               </div>
             )}
           </div>
 
-          {/* KPI 4: Session P&L & Active Position */}
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-4">
-            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-              <span>{isUsingLiveBars ? 'NSE Live Paper P&L' : 'Trial Session Net P&L'}</span>
+          {/* KPI 4: Session P&L & % of Capital */}
+          <div className="col-span-2 sm:col-span-1 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3 sm:p-4">
+            <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+              <span>{isUsingLiveBars ? 'NSE Live Net P&L' : 'Session Net P&L'}</span>
               <span>
                 {params.lots} lots × {params.lotSize} qty
               </span>
             </div>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
-              <span
-                className={`text-xl font-bold font-mono tabular-nums ${
-                  netPnl >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
-                }`}
-              >
-                {netPnl >= 0 ? '+' : ''}₹
-                {netPnl.toLocaleString('en-IN', {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}
-              </span>
+            <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline gap-2 font-mono tabular-nums">
+                <span
+                  className={`text-lg sm:text-xl font-bold ${
+                    netPnl >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                  }`}
+                >
+                  {netPnl >= 0 ? '+' : ''}₹
+                  {netPnl.toLocaleString('en-IN', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </span>
+                <span
+                  className={`text-xs sm:text-sm font-bold ${
+                    sessionPnlPct >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  ({sessionPnlPct >= 0 ? '+' : ''}
+                  {sessionPnlPct.toFixed(1)}% cap)
+                </span>
+              </div>
               <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                 {displayedClosedTrades.length} fills
               </span>
             </div>
-            <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
+            <div className="mt-1.5 text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
               {snapshot.activePosition
                 ? `Open: ${snapshot.activePosition.symbol} (${snapshot.activePosition.remainingLots} lots @ ₹${snapshot.activePosition.entryPrice.toFixed(1)})`
-                : 'No open position'}
+                : `Trade Cap: ₹${sessionCapitalBasis.toLocaleString('en-IN')}`}
             </div>
           </div>
         </section>
 
         {/* Tab View Switcher */}
         {activeTab === 'terminal' && (
-          <div className="space-y-5">
-            {/* Synchronized Terminal Capital & Risk Strip */}
-            <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-4 py-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 text-xs">
+          <div className="space-y-4 sm:space-y-5">
+            {/* Synchronized Terminal Capital, SL % & Target % Strip */}
+            <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-3.5 sm:px-4 py-3 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 text-xs">
               <div>
-                <span className="text-slate-600 dark:text-slate-400">
-                  Entry Capital ({params.lots} lots = {totalQty} qty)
+                <span className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+                  Entry Capital ({params.lots} lots)
                 </span>
                 <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   ₹{capitalRequired.toLocaleString('en-IN')}
-                  <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                    (@ ₹{refPremium.toFixed(1)})
+                  <span className="block sm:inline sm:ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                    (100% @ ₹{refPremium.toFixed(1)})
                   </span>
                 </p>
               </div>
               <div>
-                <span className="text-slate-600 dark:text-slate-400">
-                  Max Stop-Loss Risk ({params.maxRiskPts} pts)
+                <span className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+                  Max Stop-Loss ({params.maxRiskPts} pts)
                 </span>
                 <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
-                  -₹{maxSlRiskInr.toLocaleString('en-IN')}
-                  <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                  -₹{maxSlRiskInr.toLocaleString('en-IN')}{' '}
+                  <span className="text-xs font-semibold">({slRiskPct.toFixed(1)}%)</span>
+                  <span className="block sm:inline sm:ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
                     (-₹{(params.maxRiskPts * params.lotSize).toLocaleString('en-IN')}/lot)
                   </span>
                 </p>
               </div>
               <div>
-                <span className="text-slate-600 dark:text-slate-400">
-                  Planned T1 (1:2) + T2 (1:3)
+                <span className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+                  Targets T1 (1:2) + T2 (1:3)
                 </span>
                 <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  +₹{fullTargetInr.toLocaleString('en-IN')}
-                  <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                    ({t1Lots}T1/{t2Lots}T2 split)
+                  +₹{fullTargetInr.toLocaleString('en-IN')}{' '}
+                  <span className="text-xs font-semibold">(+{blendedTargetPct.toFixed(1)}%)</span>
+                  <span className="block sm:inline sm:ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                    (T1 +{t1LevelPct.toFixed(0)}% · T2 +{t2LevelPct.toFixed(0)}%)
                   </span>
                 </p>
               </div>
               <div>
-                <span className="text-slate-600 dark:text-slate-400">
-                  Capital Buffer ({params.enable2xFlip ? '2x Flip ON' : 'Standard'})
+                <span className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+                  Capital Buffer ({params.enable2xFlip ? '2x Flip ON' : 'Std'})
                 </span>
                 <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">
                   ₹{marginBufferInr.toLocaleString('en-IN')}
                   <button
                     type="button"
                     onClick={() => setActiveTab('guide')}
-                    className="ml-2 text-[11px] font-sans font-medium underline text-sky-600 dark:text-sky-400 hover:text-sky-500"
+                    className="block sm:inline sm:ml-2 mt-0.5 sm:mt-0 text-[11px] font-sans font-medium underline text-sky-600 dark:text-sky-400 hover:text-sky-500"
                   >
-                    Planner &amp; Rules
+                    Capital Planner →
                   </button>
                 </p>
               </div>
             </section>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
               {/* Left / Primary Anchor: Spot Chart */}
-              <div className="lg:col-span-8 flex flex-col gap-5">
+              <div className="lg:col-span-8 flex flex-col gap-4 sm:gap-5">
                 <SpotChart
                   candles1m={snapshot.sessionCandles}
                   candles5m={snapshot.fiveMinCandles}
@@ -1352,52 +1405,133 @@ export default function App() {
                   runningBar={isUsingLiveBars ? liveFeed?.runningBar ?? null : null}
                 />
 
-                {/* Active Position Risk & Target Strip */}
-                {snapshot.activePosition && (
-                  <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs font-mono tabular-nums">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-sans text-slate-600 dark:text-slate-400">Active Leg:</span>
-                      <span
-                        className={
-                          snapshot.activePosition.side === 'CE'
-                            ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
-                            : 'text-rose-700 dark:text-rose-400 font-semibold'
-                        }
-                      >
-                        {snapshot.activePosition.symbol}
-                      </span>
-                      <CopySymbolButton text={snapshot.activePosition.symbol} compact />
-                      <span className="text-slate-500 dark:text-slate-400">
-                        ({snapshot.activePosition.remainingLots} lots /{' '}
-                        {snapshot.activePosition.remainingLots * snapshot.activePosition.lotSize} qty)
-                      </span>
-                    </div>
+                {/* High-Contrast Active Leg Card with P&L % and Target % */}
+                {snapshot.activePosition && (() => {
+                  const ap = snapshot.activePosition;
+                  const entryBase = ap.entryPrice || 1;
+                  const activeCap = Math.round(ap.entryPrice * ap.remainingLots * ap.lotSize);
+                  const livePct = ((ap.currentLtp - ap.entryPrice) / entryBase) * 100;
+                  const slPct = ((ap.stopLoss - ap.entryPrice) / entryBase) * 100;
+                  const r1Price = ap.entryPrice + ap.riskPts;
+                  const r1Pct = ((r1Price - ap.entryPrice) / entryBase) * 100;
+                  const t1Pct = ((ap.target1 - ap.entryPrice) / entryBase) * 100;
+                  const t2Pct = ((ap.target2 - ap.entryPrice) / entryBase) * 100;
 
-                    <div className="flex flex-wrap items-center gap-4 text-slate-700 dark:text-slate-300">
-                      <span>Entry ₹{snapshot.activePosition.entryPrice.toFixed(2)}</span>
-                      <span>LTP ₹{snapshot.activePosition.currentLtp.toFixed(2)}</span>
-                      <span
-                        className={
-                          snapshot.activePosition.tslActive
-                            ? 'text-emerald-700 dark:text-emerald-300 font-semibold'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }
-                      >
-                        {snapshot.activePosition.tslActive
-                          ? `TSL ₹${snapshot.activePosition.stopLoss.toFixed(2)} (Peak ₹${snapshot.activePosition.peakLtp.toFixed(1)})`
-                          : snapshot.activePosition.t1Booked
-                          ? `Cost SL ₹${snapshot.activePosition.stopLoss.toFixed(2)}`
-                          : `SL ₹${snapshot.activePosition.stopLoss.toFixed(2)}`}
-                      </span>
-                      <span className="text-sky-600 dark:text-sky-400">
-                        T1 (1:2) ₹{snapshot.activePosition.target1.toFixed(2)}
-                      </span>
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        {params.enableLastLotTsl !== false ? 'Trail Trigger (1:3)' : 'T2 (1:3)'} ₹{snapshot.activePosition.target2.toFixed(2)}
-                      </span>
+                  return (
+                    <div className="bg-slate-900 text-slate-100 dark:bg-[#192338] border-2 border-amber-500 dark:border-amber-400/80 rounded-lg p-3.5 sm:p-4 shadow-md space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+                        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+                          <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-400 text-slate-950">
+                            Active Leg
+                          </span>
+                          <span
+                            className={`text-sm font-mono font-bold ${
+                              ap.side === 'CE' ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {ap.symbol}
+                          </span>
+                          <CopySymbolButton text={ap.symbol} compact darkSurface />
+                          <span className="text-[11px] sm:text-xs font-mono text-slate-300">
+                            {ap.remainingLots} lots ({ap.remainingLots * ap.lotSize} qty) · In {ap.entryTime}
+                          </span>
+                        </div>
+
+                        <div className="flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-xs text-slate-300 font-sans">Open P&amp;L:</span>
+                          <span
+                            className={`text-base font-bold ${
+                              ap.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {ap.unrealizedPnl >= 0 ? '+' : ''}₹
+                            {ap.unrealizedPnl.toLocaleString('en-IN', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}{' '}
+                            <span className="text-xs font-semibold">
+                              ({livePct >= 0 ? '+' : ''}{livePct.toFixed(1)}%)
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 text-xs font-mono tabular-nums">
+                        <div className="rounded-md bg-slate-800/90 dark:bg-[#0e1524] border border-slate-700/80 px-2.5 sm:px-3 py-2">
+                          <div className="text-[11px] font-sans text-slate-400">Entry Price</div>
+                          <div className="text-sm font-semibold text-amber-300 mt-0.5">
+                            ₹{ap.entryPrice.toFixed(2)}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            Cap ₹{activeCap.toLocaleString('en-IN')}
+                          </div>
+                        </div>
+
+                        <div className="rounded-md bg-slate-800/90 dark:bg-[#0e1524] border border-slate-700/80 px-2.5 sm:px-3 py-2">
+                          <div className="text-[11px] font-sans text-slate-400">Live LTP</div>
+                          <div className="text-sm font-semibold text-white mt-0.5">
+                            ₹{ap.currentLtp.toFixed(2)}
+                          </div>
+                          <div className={`text-[10px] font-semibold mt-0.5 ${livePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {livePct >= 0 ? '+' : ''}{livePct.toFixed(1)}% now
+                          </div>
+                        </div>
+
+                        <div className="rounded-md bg-slate-800/90 dark:bg-[#0e1524] border border-slate-700/80 px-2.5 sm:px-3 py-2">
+                          <div className="text-[11px] font-sans text-slate-400 truncate">
+                            {ap.tslActive
+                              ? `TSL (Peak ₹${ap.peakLtp.toFixed(0)})`
+                              : ap.t1Booked
+                              ? 'Cost SL (Safe)'
+                              : 'Stop-Loss'}
+                          </div>
+                          <div
+                            className={`text-sm font-semibold mt-0.5 ${
+                              ap.tslActive ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            ₹{ap.stopLoss.toFixed(2)}
+                          </div>
+                          <div className={`text-[10px] font-semibold mt-0.5 ${slPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {slPct >= 0 ? '+' : ''}{slPct.toFixed(1)}% {slPct >= 0 ? 'locked' : 'risk'}
+                          </div>
+                        </div>
+
+                        <div className="rounded-md bg-slate-800/90 dark:bg-[#0e1524] border border-slate-700/80 px-2.5 sm:px-3 py-2">
+                          <div className="text-[11px] font-sans text-slate-400">1:1 Level (Info)</div>
+                          <div className="text-sm font-semibold text-violet-300 mt-0.5">
+                            ₹{r1Price.toFixed(2)}
+                          </div>
+                          <div className="text-[10px] font-semibold text-violet-300 mt-0.5">
+                            +{r1Pct.toFixed(1)}% gain
+                          </div>
+                        </div>
+
+                        <div className="rounded-md bg-slate-800/90 dark:bg-[#0e1524] border border-slate-700/80 px-2.5 sm:px-3 py-2">
+                          <div className="text-[11px] font-sans text-slate-400">Target 1 (1:2)</div>
+                          <div className="text-sm font-semibold text-sky-400 mt-0.5">
+                            ₹{ap.target1.toFixed(2)}
+                          </div>
+                          <div className="text-[10px] font-semibold text-sky-400 mt-0.5">
+                            +{t1Pct.toFixed(1)}% gain
+                          </div>
+                        </div>
+
+                        <div className="rounded-md bg-slate-800/90 dark:bg-[#0e1524] border border-slate-700/80 px-2.5 sm:px-3 py-2">
+                          <div className="text-[11px] font-sans text-slate-400">
+                            {params.enableLastLotTsl !== false ? 'Trail Start (1:3)' : 'Target 2 (1:3)'}
+                          </div>
+                          <div className="text-sm font-semibold text-emerald-400 mt-0.5">
+                            ₹{ap.target2.toFixed(2)}
+                          </div>
+                          <div className="text-[10px] font-semibold text-emerald-400 mt-0.5">
+                            +{t2Pct.toFixed(1)}% gain
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Dedicated Options Premium Candlestick Chart */}
                 <OptionChart
@@ -1461,17 +1595,29 @@ export default function App() {
                           </div>
                         )}
 
-                        {alert.entryPrice !== undefined && (
-                          <div className="pt-1 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                            <span>Entry: ₹{alert.entryPrice.toFixed(2)}</span>
-                            <span className="text-rose-600 dark:text-rose-400">SL: ₹{alert.stopLoss?.toFixed(2)}</span>
-                            <span className="text-sky-600 dark:text-sky-400">T1 (1:2): ₹{alert.target1?.toFixed(2)}</span>
-                            <span className="text-emerald-600 dark:text-emerald-400">T2 (1:3): ₹{alert.target2?.toFixed(2)}</span>
-                            <span className="col-span-2 text-slate-500 dark:text-slate-400">
-                              Size: {alert.lots} lots ({alert.qty} qty)
-                            </span>
-                          </div>
-                        )}
+                        {alert.entryPrice !== undefined && alert.entryPrice > 0 && (() => {
+                          const e = alert.entryPrice;
+                          const slP = alert.stopLoss !== undefined ? ((alert.stopLoss - e) / e) * 100 : null;
+                          const t1P = alert.target1 !== undefined ? ((alert.target1 - e) / e) * 100 : null;
+                          const t2P = alert.target2 !== undefined ? ((alert.target2 - e) / e) * 100 : null;
+                          return (
+                            <div className="pt-1 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              <span>Entry: ₹{e.toFixed(2)}</span>
+                              <span className="text-rose-600 dark:text-rose-400">
+                                SL: ₹{alert.stopLoss?.toFixed(2)} {slP !== null ? `(${slP >= 0 ? '+' : ''}${slP.toFixed(0)}%)` : ''}
+                              </span>
+                              <span className="text-sky-600 dark:text-sky-400">
+                                T1: ₹{alert.target1?.toFixed(2)} {t1P !== null ? `(+${t1P.toFixed(0)}%)` : ''}
+                              </span>
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                T2: ₹{alert.target2?.toFixed(2)} {t2P !== null ? `(+${t2P.toFixed(0)}%)` : ''}
+                              </span>
+                              <span className="col-span-2 text-slate-500 dark:text-slate-400">
+                                Size: {alert.lots} lots ({alert.qty} qty) · Cap ₹{Math.round(e * (alert.qty ?? 0)).toLocaleString('en-IN')}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}
@@ -1506,6 +1652,44 @@ export default function App() {
 
         {activeTab === 'python' && <PythonSourcePanel />}
       </main>
+
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (< md) */}
+      <nav
+        aria-label="Mobile bottom navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#0b0f17]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800/80 pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5 h-14 items-center">
+          {(
+            [
+              { id: 'terminal', label: 'Terminal', Icon: Activity },
+              { id: 'journal', label: 'Journal', Icon: BookOpen },
+              { id: 'backtest', label: 'Backtest', Icon: BarChart3 },
+              { id: 'guide', label: 'Capital', Icon: Wallet },
+              { id: 'python', label: 'Python', Icon: Code2 },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(id);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`min-h-[44px] h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                  isActive
+                    ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }
