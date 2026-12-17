@@ -3,6 +3,7 @@ import {
   ActivePosition,
   ClosedTrade,
   OptionCandle,
+  RedBarReference,
   SelectedStrikes,
   StrategyAlert,
 } from '../engine/scannerEngine';
@@ -12,6 +13,14 @@ interface OptionChartProps {
   selectedStrikes: SelectedStrikes | null;
   ceCandles: OptionCandle[];
   peCandles: OptionCandle[];
+  ceFiveMinCandles: OptionCandle[];
+  peFiveMinCandles: OptionCandle[];
+  ceRunningBar?: OptionCandle | null;
+  peRunningBar?: OptionCandle | null;
+  ceRedBar1m: RedBarReference | null;
+  ceRedBar5m: RedBarReference | null;
+  peRedBar1m: RedBarReference | null;
+  peRedBar5m: RedBarReference | null;
   ceLiveLtp?: number | null;
   peLiveLtp?: number | null;
   activePosition: ActivePosition | null;
@@ -20,39 +29,52 @@ interface OptionChartProps {
   isDark: boolean;
 }
 
-export const OptionChart: React.FC<OptionChartProps> = ({
+interface SingleOptionChartProps {
+  side: 'CE' | 'PE';
+  timeframe: '1m' | '5m';
+  selectedStrikes: SelectedStrikes;
+  candles: OptionCandle[];
+  runningBar?: OptionCandle | null;
+  activeRedBar: RedBarReference | null;
+  currentLiveLtp?: number | null;
+  activePosition: ActivePosition | null;
+  closedTrades: ClosedTrade[];
+  alerts: StrategyAlert[];
+  isDark: boolean;
+}
+
+const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
+  side,
+  timeframe,
   selectedStrikes,
-  ceCandles,
-  peCandles,
-  ceLiveLtp,
-  peLiveLtp,
+  candles,
+  runningBar = null,
+  activeRedBar,
+  currentLiveLtp,
   activePosition,
   closedTrades,
   alerts,
   isDark,
 }) => {
-  const [manualSide, setManualSide] = useState<'CE' | 'PE' | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const activeSide: 'CE' | 'PE' =
-    manualSide ?? activePosition?.side ?? closedTrades[closedTrades.length - 1]?.side ?? 'CE';
+  const displayCandles = useMemo(() => {
+    if (
+      timeframe === '1m' &&
+      runningBar &&
+      !candles.some((b) => b.timeStr === runningBar.timeStr)
+    ) {
+      return [...candles, { ...runningBar, isClosed: false }];
+    }
+    return candles;
+  }, [candles, timeframe, runningBar]);
 
-  const candles = activeSide === 'CE' ? ceCandles : peCandles;
-  const currentLiveLtp = activeSide === 'CE' ? ceLiveLtp : peLiveLtp;
-  const contractSymbol = selectedStrikes
-    ? activeSide === 'CE'
-      ? selectedStrikes.ceSymbol
-      : selectedStrikes.peSymbol
-    : null;
-  const strikeNumber = selectedStrikes
-    ? activeSide === 'CE'
-      ? selectedStrikes.ceStrike
-      : selectedStrikes.peStrike
-    : null;
+  const contractSymbol = side === 'CE' ? selectedStrikes.ceSymbol : selectedStrikes.peSymbol;
+  const strikeNumber = side === 'CE' ? selectedStrikes.ceStrike : selectedStrikes.peStrike;
+  const lockRefLtp = side === 'CE' ? selectedStrikes.ceEntryScanLtp : selectedStrikes.peEntryScanLtp;
 
   // Find latest entry/SL/1:1/T1/T2 levels for this option contract
   const contractLevels = useMemo(() => {
-    if (!contractSymbol) return null;
     if (activePosition && activePosition.symbol === contractSymbol) {
       return {
         entry: activePosition.entryPrice,
@@ -84,15 +106,18 @@ export const OptionChart: React.FC<OptionChartProps> = ({
   const height = 270;
   const padLeft = 16;
   const padRight = 68;
-  const padTop = 22;
+  const padTop = 24;
   const padBottom = 30;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
   const { minP, maxP } = useMemo(() => {
     const prices: number[] = [];
-    for (const b of candles) {
+    for (const b of displayCandles) {
       prices.push(b.high, b.low);
+    }
+    if (activeRedBar) {
+      prices.push(activeRedBar.high, activeRedBar.low);
     }
     if (contractLevels) {
       prices.push(
@@ -103,25 +128,29 @@ export const OptionChart: React.FC<OptionChartProps> = ({
         contractLevels.t2
       );
     }
-    if (prices.length === 0) return { minP: 20, maxP: 100 };
+    if (prices.length === 0) return { minP: 15, maxP: 65 };
     const rawMin = Math.min(...prices);
     const rawMax = Math.max(...prices);
-    const span = Math.max(12, rawMax - rawMin);
+    const span = Math.max(10, rawMax - rawMin);
     return {
-      minP: Math.max(0, rawMin - span * 0.1),
-      maxP: rawMax + span * 0.1,
+      minP: Math.max(0, rawMin - span * 0.12),
+      maxP: rawMax + span * 0.12,
     };
-  }, [candles, contractLevels]);
+  }, [displayCandles, activeRedBar, contractLevels]);
 
   const yScale = (price: number) => {
     const ratio = (price - minP) / (maxP - minP || 1);
     return padTop + plotH - ratio * plotH;
   };
 
-  const totalSlots = Math.max(31, candles.length);
+  const totalSlots =
+    timeframe === '1m' ? Math.max(31, displayCandles.length) : Math.max(7, displayCandles.length);
   const slotW = plotW / totalSlots;
   const candleW = Math.max(2, Math.min(22, slotW * 0.62));
-  const xTickStride = Math.max(5, Math.ceil(candles.length / 8));
+  const xTickStride =
+    timeframe === '1m'
+      ? Math.max(5, Math.ceil(displayCandles.length / 8))
+      : Math.max(1, Math.ceil(displayCandles.length / 8));
   const xCenter = (idx: number) => padLeft + idx * slotW + slotW / 2;
 
   const yTicks = useMemo(() => {
@@ -134,22 +163,22 @@ export const OptionChart: React.FC<OptionChartProps> = ({
   }, [minP, maxP]);
 
   const hoveredBar =
-    hoverIdx !== null && candles[hoverIdx]
-      ? candles[hoverIdx]
-      : candles[candles.length - 1];
+    hoverIdx !== null && displayCandles[hoverIdx]
+      ? displayCandles[hoverIdx]
+      : displayCandles[displayCandles.length - 1];
 
   const contractMarkers = useMemo(() => {
-    if (!contractSymbol) return [];
+    if (timeframe !== '1m') return [];
     const map = new Map<string, StrategyAlert>();
     for (const a of alerts) {
       if (a.symbol === contractSymbol) {
         map.set(a.timeStr, a);
       }
     }
-    return candles
+    return displayCandles
       .map((b, idx) => ({ bar: b, idx, alert: map.get(b.timeStr) }))
       .filter((item) => Boolean(item.alert));
-  }, [candles, alerts, contractSymbol]);
+  }, [displayCandles, alerts, contractSymbol, timeframe]);
 
   const gridStroke = isDark ? '#1e293b' : '#e2e8f0';
   const axisFill = isDark ? '#94a3b8' : '#475569';
@@ -159,6 +188,10 @@ export const OptionChart: React.FC<OptionChartProps> = ({
   const r1Color = isDark ? '#a78bfa' : '#7c3aed';
   const entryColor = isDark ? '#fbbf24' : '#b45309';
   const slColor = isDark ? '#fb7185' : '#e11d48';
+  const rbHighColor = isDark ? '#34d399' : '#059669';
+  const rbMidColor = isDark ? '#fbbf24' : '#b45309';
+  const rbLowColor = isDark ? '#fb7185' : '#e11d48';
+  const hatchPatternId = `ignoredHatchOpt-${side}`;
 
   const formatPctFromEntry = (price: number) => {
     if (!contractLevels || contractLevels.entry <= 0) return '';
@@ -172,242 +205,343 @@ export const OptionChart: React.FC<OptionChartProps> = ({
       : null;
 
   return (
-    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
-          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Options Premium Chart
+    <div className="border-t border-slate-200 dark:border-slate-800/80 first:border-t-0">
+      {/* Contract & Red Bar Sub-Header */}
+      <div className="px-3 sm:px-4 py-2.5 bg-slate-50/70 dark:bg-[#0d131f] border-b border-slate-200/80 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span
+            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+              side === 'CE'
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                : 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'
+            }`}
+          >
+            {side}
           </span>
-
-          {contractSymbol && (
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span
-                className={`text-xs font-mono font-semibold truncate ${
-                  activeSide === 'CE'
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-rose-700 dark:text-rose-400'
-                }`}
-              >
-                {contractSymbol}
-              </span>
-              <CopySymbolButton text={contractSymbol} label="Copy" compact />
-              {strikeNumber && (
-                <CopySymbolButton text={String(strikeNumber)} label={`${strikeNumber}`} compact />
-              )}
-              {typeof currentLiveLtp === 'number' && currentLiveLtp > 0 && (
-                <span className="text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                  LTP ₹{currentLiveLtp.toFixed(2)}
-                  {liveChangePct !== null && (
-                    <span
-                      className={`ml-1.5 ${
-                        liveChangePct >= 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      ({liveChangePct >= 0 ? '+' : ''}
-                      {liveChangePct.toFixed(1)}%)
-                    </span>
-                  )}
+          <span
+            className={`text-xs font-mono font-semibold truncate ${
+              side === 'CE'
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-rose-700 dark:text-rose-400'
+            }`}
+          >
+            {contractSymbol}
+          </span>
+          <CopySymbolButton text={contractSymbol} label="Copy" compact />
+          <CopySymbolButton text={String(strikeNumber)} label={`${strikeNumber}`} compact />
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            Lock ₹{lockRefLtp.toFixed(1)}
+          </span>
+          {typeof currentLiveLtp === 'number' && currentLiveLtp > 0 && (
+            <span className="text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+              LTP ₹{currentLiveLtp.toFixed(2)}
+              {liveChangePct !== null && (
+                <span
+                  className={`ml-1.5 ${
+                    liveChangePct >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  ({liveChangePct >= 0 ? '+' : ''}
+                  {liveChangePct.toFixed(1)}%)
                 </span>
               )}
-            </div>
-          )}
-
-          {hoveredBar && (
-            <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
-              <span className="text-slate-500 dark:text-slate-400">{hoveredBar.timeStr} IST</span>
-              <span>O <strong className="text-slate-900 dark:text-slate-100 font-medium">₹{hoveredBar.open.toFixed(1)}</strong></span>
-              <span>H <strong className="text-slate-900 dark:text-slate-100 font-medium">₹{hoveredBar.high.toFixed(1)}</strong></span>
-              <span>L <strong className="text-slate-900 dark:text-slate-100 font-medium">₹{hoveredBar.low.toFixed(1)}</strong></span>
-              <span>C <strong className={hoveredBar.close >= hoveredBar.open ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-rose-600 dark:text-rose-400 font-medium'}>₹{hoveredBar.close.toFixed(1)}</strong></span>
-            </div>
+            </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
-          <button
-            type="button"
-            onClick={() => setManualSide('CE')}
-            className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-              activeSide === 'CE'
-                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            {selectedStrikes ? `${selectedStrikes.ceStrike} CE` : 'CE Chart'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setManualSide('PE')}
-            className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-              activeSide === 'PE'
-                ? 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            {selectedStrikes ? `${selectedStrikes.peStrike} PE` : 'PE Chart'}
-          </button>
+        {/* Option First Red Bar Summary */}
+        <div className="text-[11px] font-mono tabular-nums">
+          {activeRedBar ? (
+            <span className="text-amber-700 dark:text-amber-300 font-medium">
+              {timeframe} Red Bar ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)} · M ₹
+              {activeRedBar.mid.toFixed(1)} · L ₹{activeRedBar.low.toFixed(1)}
+            </span>
+          ) : (
+            <span className="text-slate-500 dark:text-slate-400">
+              {timeframe} Red Bar: Scanning {timeframe === '1m' ? '09:16+' : '09:20+'}...
+            </span>
+          )}
         </div>
       </div>
 
-      {!selectedStrikes ? (
-        <div className="py-10 px-4 sm:px-6 text-center text-xs text-slate-600 dark:text-slate-400">
-          Advance past the 09:16+ First Red Bar candle to lock the ₹40 CE &amp; PE contracts and plot their live option premium candles.
-        </div>
-      ) : (
-        <div className="p-2 sm:p-4">
-          <div className="overflow-x-auto">
-            <svg
-              viewBox={`0 0 ${width} ${height}`}
-              className="w-full min-w-[580px] sm:min-w-0 h-auto select-none touch-pan-x"
-              onMouseLeave={() => setHoverIdx(null)}
+      {/* OHLC Readout Row */}
+      {hoveredBar && (
+        <div className="px-3 sm:px-4 pt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+          <span className="text-slate-500 dark:text-slate-400">{hoveredBar.timeStr} IST</span>
+          <span>
+            O <strong className="text-slate-900 dark:text-slate-100 font-medium">₹{hoveredBar.open.toFixed(1)}</strong>
+          </span>
+          <span>
+            H <strong className="text-slate-900 dark:text-slate-100 font-medium">₹{hoveredBar.high.toFixed(1)}</strong>
+          </span>
+          <span>
+            L <strong className="text-slate-900 dark:text-slate-100 font-medium">₹{hoveredBar.low.toFixed(1)}</strong>
+          </span>
+          <span>
+            C{' '}
+            <strong
+              className={
+                hoveredBar.close >= hoveredBar.open
+                  ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                  : 'text-rose-600 dark:text-rose-400 font-medium'
+              }
             >
-              {yTicks.map((tick, i) => {
-                const y = yScale(tick);
-                return (
-                  <g key={i}>
-                    <line
-                      x1={padLeft}
-                      y1={y}
-                      x2={width - padRight}
-                      y2={y}
-                      stroke={gridStroke}
-                      strokeWidth="1"
-                      strokeDasharray={i === 0 || i === yTicks.length - 1 ? undefined : '3 4'}
-                    />
-                    <text
-                      x={width - padRight + 8}
-                      y={y + 4}
-                      fill={axisFill}
-                      fontSize="11"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      ₹{tick.toFixed(0)}
-                    </text>
-                  </g>
-                );
-              })}
+              ₹{hoveredBar.close.toFixed(1)}
+            </strong>
+          </span>
+        </div>
+      )}
 
-              {/* Entry / SL / 1:1 / T1 / T2 Lines */}
-              {contractLevels && (
-                <g>
+      <div className="p-2 sm:p-4 pt-1 sm:pt-2">
+        <div className="overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="w-full min-w-[580px] sm:min-w-0 h-auto select-none touch-pan-x"
+            onMouseLeave={() => setHoverIdx(null)}
+          >
+            <defs>
+              <pattern
+                id={hatchPatternId}
+                width="6"
+                height="6"
+                patternTransform="rotate(45 0 0)"
+                patternUnits="userSpaceOnUse"
+              >
+                <line x1="0" y1="0" x2="0" y2="6" stroke="#64748b" strokeWidth="1.5" strokeOpacity="0.45" />
+              </pattern>
+            </defs>
+
+            {yTicks.map((tick, i) => {
+              const y = yScale(tick);
+              return (
+                <g key={i}>
                   <line
                     x1={padLeft}
-                    y1={yScale(contractLevels.t2)}
+                    y1={y}
                     x2={width - padRight}
-                    y2={yScale(contractLevels.t2)}
-                    stroke={t2Color}
-                    strokeWidth="1.15"
-                    strokeDasharray="4 4"
+                    y2={y}
+                    stroke={gridStroke}
+                    strokeWidth="1"
+                    strokeDasharray={i === 0 || i === yTicks.length - 1 ? undefined : '3 4'}
                   />
                   <text
-                    x={padLeft + 6}
-                    y={yScale(contractLevels.t2) - 4}
-                    fill={t2Color}
-                    fontSize="10.5"
+                    x={width - padRight + 8}
+                    y={y + 4}
+                    fill={axisFill}
+                    fontSize="11"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    T2 (1:3) ₹{contractLevels.t2.toFixed(1)} ({formatPctFromEntry(contractLevels.t2)})
-                  </text>
-
-                  <line
-                    x1={padLeft}
-                    y1={yScale(contractLevels.t1)}
-                    x2={width - padRight}
-                    y2={yScale(contractLevels.t1)}
-                    stroke={t1Color}
-                    strokeWidth="1.15"
-                    strokeDasharray="4 4"
-                  />
-                  <text
-                    x={padLeft + 6}
-                    y={yScale(contractLevels.t1) - 4}
-                    fill={t1Color}
-                    fontSize="10.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    T1 (1:2) ₹{contractLevels.t1.toFixed(1)} ({formatPctFromEntry(contractLevels.t1)})
-                  </text>
-
-                  <line
-                    x1={padLeft}
-                    y1={yScale(contractLevels.r1)}
-                    x2={width - padRight}
-                    y2={yScale(contractLevels.r1)}
-                    stroke={r1Color}
-                    strokeWidth="1.05"
-                    strokeDasharray="3 4"
-                  />
-                  <text
-                    x={padLeft + 6}
-                    y={yScale(contractLevels.r1) - 4}
-                    fill={r1Color}
-                    fontSize="10.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    1:1 ₹{contractLevels.r1.toFixed(1)} ({formatPctFromEntry(contractLevels.r1)} · Info)
-                  </text>
-
-                  <line
-                    x1={padLeft}
-                    y1={yScale(contractLevels.entry)}
-                    x2={width - padRight}
-                    y2={yScale(contractLevels.entry)}
-                    stroke={entryColor}
-                    strokeWidth="1.15"
-                    strokeDasharray="2 3"
-                  />
-                  <text
-                    x={padLeft + 6}
-                    y={yScale(contractLevels.entry) - 4}
-                    fill={entryColor}
-                    fontSize="10.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    ENTRY ₹{contractLevels.entry.toFixed(1)}
-                  </text>
-
-                  <line
-                    x1={padLeft}
-                    y1={yScale(contractLevels.sl)}
-                    x2={width - padRight}
-                    y2={yScale(contractLevels.sl)}
-                    stroke={slColor}
-                    strokeWidth="1.2"
-                    strokeDasharray="4 4"
-                  />
-                  <text
-                    x={padLeft + 6}
-                    y={yScale(contractLevels.sl) + 12}
-                    fill={slColor}
-                    fontSize="10.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    SL ₹{contractLevels.sl.toFixed(1)} ({formatPctFromEntry(contractLevels.sl)})
+                    ₹{tick.toFixed(0)}
                   </text>
                 </g>
-              )}
+              );
+            })}
 
-              {/* Option Candles */}
-              {candles.map((bar, idx) => {
-                const cx = xCenter(idx);
-                const isGreen = bar.close >= bar.open;
-                const bodyTop = yScale(Math.max(bar.open, bar.close));
-                const bodyBottom = yScale(Math.min(bar.open, bar.close));
-                const bodyH = Math.max(2, bodyBottom - bodyTop);
-                const color = isGreen ? '#10b981' : '#f43f5e';
-                const isLockedTime = bar.timeStr === selectedStrikes.lockedAtTime;
+            {/* Option First Red Bar Reference Box (Amber Zone + High / Mid / Low) */}
+            {activeRedBar && (
+              <g>
+                <rect
+                  x={padLeft}
+                  y={yScale(activeRedBar.high)}
+                  width={plotW}
+                  height={Math.max(2, yScale(activeRedBar.low) - yScale(activeRedBar.high))}
+                  fill="#f59e0b"
+                  fillOpacity={isDark ? '0.07' : '0.11'}
+                />
+                <line
+                  x1={padLeft}
+                  y1={yScale(activeRedBar.high)}
+                  x2={width - padRight}
+                  y2={yScale(activeRedBar.high)}
+                  stroke={rbHighColor}
+                  strokeWidth="1.2"
+                  strokeDasharray="5 4"
+                />
+                <text
+                  x={width - padRight - 6}
+                  y={yScale(activeRedBar.high) - 4}
+                  textAnchor="end"
+                  fill={rbHighColor}
+                  fontSize="10"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {activeRedBar.timeframe} RB HIGH ₹{activeRedBar.high.toFixed(1)}
+                </text>
 
-                return (
-                  <g
-                    key={bar.timeStr}
-                    onMouseEnter={() => setHoverIdx(idx)}
-                    onTouchStart={() => setHoverIdx(idx)}
-                    onClick={() => setHoverIdx(idx)}
-                    className="cursor-crosshair"
-                  >
-                    <rect x={cx - slotW / 2} y={padTop} width={slotW} height={plotH} fill="transparent" />
+                <line
+                  x1={padLeft}
+                  y1={yScale(activeRedBar.mid)}
+                  x2={width - padRight}
+                  y2={yScale(activeRedBar.mid)}
+                  stroke={rbMidColor}
+                  strokeWidth="1"
+                  strokeDasharray="2 3"
+                />
+                <text
+                  x={width - padRight - 6}
+                  y={yScale(activeRedBar.mid) - 4}
+                  textAnchor="end"
+                  fill={rbMidColor}
+                  fontSize="10"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  RB MID ₹{activeRedBar.mid.toFixed(1)}
+                </text>
+
+                <line
+                  x1={padLeft}
+                  y1={yScale(activeRedBar.low)}
+                  x2={width - padRight}
+                  y2={yScale(activeRedBar.low)}
+                  stroke={rbLowColor}
+                  strokeWidth="1.2"
+                  strokeDasharray="5 4"
+                />
+                <text
+                  x={width - padRight - 6}
+                  y={yScale(activeRedBar.low) + 12}
+                  textAnchor="end"
+                  fill={rbLowColor}
+                  fontSize="10"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {activeRedBar.timeframe} RB LOW ₹{activeRedBar.low.toFixed(1)}
+                </text>
+              </g>
+            )}
+
+            {/* Entry / SL / 1:1 / T1 / T2 Lines */}
+            {contractLevels && (
+              <g>
+                <line
+                  x1={padLeft}
+                  y1={yScale(contractLevels.t2)}
+                  x2={width - padRight}
+                  y2={yScale(contractLevels.t2)}
+                  stroke={t2Color}
+                  strokeWidth="1.15"
+                  strokeDasharray="4 4"
+                />
+                <text
+                  x={padLeft + 6}
+                  y={yScale(contractLevels.t2) - 4}
+                  fill={t2Color}
+                  fontSize="10.5"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  T2 (1:3) ₹{contractLevels.t2.toFixed(1)} ({formatPctFromEntry(contractLevels.t2)})
+                </text>
+
+                <line
+                  x1={padLeft}
+                  y1={yScale(contractLevels.t1)}
+                  x2={width - padRight}
+                  y2={yScale(contractLevels.t1)}
+                  stroke={t1Color}
+                  strokeWidth="1.15"
+                  strokeDasharray="4 4"
+                />
+                <text
+                  x={padLeft + 6}
+                  y={yScale(contractLevels.t1) - 4}
+                  fill={t1Color}
+                  fontSize="10.5"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  T1 (1:2) ₹{contractLevels.t1.toFixed(1)} ({formatPctFromEntry(contractLevels.t1)})
+                </text>
+
+                <line
+                  x1={padLeft}
+                  y1={yScale(contractLevels.r1)}
+                  x2={width - padRight}
+                  y2={yScale(contractLevels.r1)}
+                  stroke={r1Color}
+                  strokeWidth="1.05"
+                  strokeDasharray="3 4"
+                />
+                <text
+                  x={padLeft + 6}
+                  y={yScale(contractLevels.r1) - 4}
+                  fill={r1Color}
+                  fontSize="10.5"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  1:1 ₹{contractLevels.r1.toFixed(1)} ({formatPctFromEntry(contractLevels.r1)} · Info)
+                </text>
+
+                <line
+                  x1={padLeft}
+                  y1={yScale(contractLevels.entry)}
+                  x2={width - padRight}
+                  y2={yScale(contractLevels.entry)}
+                  stroke={entryColor}
+                  strokeWidth="1.15"
+                  strokeDasharray="2 3"
+                />
+                <text
+                  x={padLeft + 6}
+                  y={yScale(contractLevels.entry) - 4}
+                  fill={entryColor}
+                  fontSize="10.5"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  ENTRY ₹{contractLevels.entry.toFixed(1)}
+                </text>
+
+                <line
+                  x1={padLeft}
+                  y1={yScale(contractLevels.sl)}
+                  x2={width - padRight}
+                  y2={yScale(contractLevels.sl)}
+                  stroke={slColor}
+                  strokeWidth="1.2"
+                  strokeDasharray="4 4"
+                />
+                <text
+                  x={padLeft + 6}
+                  y={yScale(contractLevels.sl) + 12}
+                  fill={slColor}
+                  fontSize="10.5"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  SL ₹{contractLevels.sl.toFixed(1)} ({formatPctFromEntry(contractLevels.sl)})
+                </text>
+              </g>
+            )}
+
+            {/* Option Candles */}
+            {displayCandles.map((bar, idx) => {
+              const cx = xCenter(idx);
+              const isGreen = bar.close >= bar.open;
+              const isIgnored0915 = bar.timeStr === '09:15' && timeframe === '1m';
+              const isLockedRedBar = activeRedBar?.barTime === bar.timeStr;
+              const isClosed = bar.isClosed !== false;
+              const bodyTop = yScale(Math.max(bar.open, bar.close));
+              const bodyBottom = yScale(Math.min(bar.open, bar.close));
+              const bodyH = Math.max(2, bodyBottom - bodyTop);
+              const wickTop = yScale(bar.high);
+              const wickBottom = yScale(bar.low);
+              const color = isIgnored0915 ? '#64748b' : isGreen ? '#10b981' : '#f43f5e';
+              const fillColor = isIgnored0915
+                ? `url(#${hatchPatternId})`
+                : isClosed
+                ? color
+                : 'transparent';
+              const isLockedTime =
+                timeframe === '1m' && bar.timeStr === selectedStrikes.lockedAtTime;
+
+              return (
+                <g
+                  key={bar.timeStr}
+                  onMouseEnter={() => setHoverIdx(idx)}
+                  onTouchStart={() => setHoverIdx(idx)}
+                  onClick={() => setHoverIdx(idx)}
+                  className="cursor-crosshair"
+                >
+                  <rect x={cx - slotW / 2} y={padTop} width={slotW} height={plotH} fill="transparent" />
                   {isLockedTime && (
                     <line
                       x1={cx}
@@ -415,15 +549,30 @@ export const OptionChart: React.FC<OptionChartProps> = ({
                       x2={cx}
                       y2={padTop + plotH}
                       stroke="#f59e0b"
-                      strokeOpacity="0.4"
+                      strokeOpacity="0.35"
                       strokeDasharray="3 3"
                     />
                   )}
+
+                  {/* First Red Bar Highlight Column */}
+                  {isLockedRedBar && (
+                    <rect
+                      x={cx - candleW / 2 - 3}
+                      y={wickTop - 4}
+                      width={candleW + 6}
+                      height={Math.max(8, wickBottom - wickTop + 8)}
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth="1.35"
+                      rx="2"
+                    />
+                  )}
+
                   <line
                     x1={cx}
-                    y1={yScale(bar.high)}
+                    y1={wickTop}
                     x2={cx}
-                    y2={yScale(bar.low)}
+                    y2={wickBottom}
                     stroke={color}
                     strokeWidth="1.35"
                   />
@@ -432,12 +581,54 @@ export const OptionChart: React.FC<OptionChartProps> = ({
                     y={bodyTop}
                     width={candleW}
                     height={bodyH}
-                    fill={color}
+                    fill={fillColor}
                     stroke={color}
-                    strokeWidth="1"
+                    strokeWidth={isClosed ? '1' : '1.35'}
+                    strokeDasharray={isClosed ? undefined : '2 2'}
                     rx="1"
                   />
-                  {(idx % xTickStride === 0 || idx === candles.length - 1) && (
+
+                  {isIgnored0915 && (
+                    <text
+                      x={cx}
+                      y={wickTop - 6}
+                      textAnchor="middle"
+                      fill={axisFill}
+                      fontSize="9"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      IGNORED
+                    </text>
+                  )}
+
+                  {isLockedRedBar && (
+                    <text
+                      x={cx}
+                      y={wickTop - 8}
+                      textAnchor="middle"
+                      fill={rbMidColor}
+                      fontSize="9"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      RED BAR
+                    </text>
+                  )}
+
+                  {!isClosed && (
+                    <text
+                      x={cx}
+                      y={wickTop - 6}
+                      textAnchor="middle"
+                      fill={rbMidColor}
+                      fontSize="9"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      LIVE
+                    </text>
+                  )}
+
+                  {(idx % xTickStride === 0 || idx === displayCandles.length - 1) && (
                     <text
                       x={cx}
                       y={height - 8}
@@ -501,7 +692,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
               );
             })}
 
-            {hoverIdx !== null && candles[hoverIdx] && (
+            {hoverIdx !== null && displayCandles[hoverIdx] && (
               <line
                 x1={xCenter(hoverIdx)}
                 y1={padTop}
@@ -513,11 +704,171 @@ export const OptionChart: React.FC<OptionChartProps> = ({
                 strokeDasharray="3 3"
               />
             )}
-            </svg>
+          </svg>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const OptionChart: React.FC<OptionChartProps> = ({
+  selectedStrikes,
+  ceCandles,
+  peCandles,
+  ceFiveMinCandles,
+  peFiveMinCandles,
+  ceRunningBar = null,
+  peRunningBar = null,
+  ceRedBar1m,
+  ceRedBar5m,
+  peRedBar1m,
+  peRedBar5m,
+  ceLiveLtp,
+  peLiveLtp,
+  activePosition,
+  closedTrades,
+  alerts,
+  isDark,
+}) => {
+  const [viewMode, setViewMode] = useState<'BOTH' | 'CE' | 'PE'>('BOTH');
+  const [timeframe, setTimeframe] = useState<'1m' | '5m'>('1m');
+
+  const ceBars = timeframe === '1m' ? ceCandles : ceFiveMinCandles;
+  const peBars = timeframe === '1m' ? peCandles : peFiveMinCandles;
+  const ceRedBar = timeframe === '1m' ? ceRedBar1m : ceRedBar5m;
+  const peRedBar = timeframe === '1m' ? peRedBar1m : peRedBar5m;
+
+  return (
+    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
+      {/* Options Chart Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
+            Options Premium Charts (Below ₹40)
+          </span>
+          <span className="text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
+            {timeframe === '1m' ? '1-Minute Closed Candles' : '5-Minute Confirmation Bars'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          {/* 1m / 5m Timeframe Filter */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md flex-1 sm:flex-initial">
+            <button
+              type="button"
+              onClick={() => setTimeframe('1m')}
+              className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                timeframe === '1m'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              1m Primary
+            </button>
+            <button
+              type="button"
+              onClick={() => setTimeframe('5m')}
+              className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                timeframe === '5m'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              5m Filter
+            </button>
           </div>
-          <p className="sm:hidden text-[11px] text-slate-500 dark:text-slate-400 px-1 pt-1.5">
-            Swipe chart sideways to pan · Tap any candle for prices
-          </p>
+
+          {/* Both / CE / PE Selector */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md flex-1 sm:flex-initial">
+            <button
+              type="button"
+              onClick={() => setViewMode('BOTH')}
+              className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                viewMode === 'BOTH'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Both
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('CE')}
+              className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                viewMode === 'CE'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              {selectedStrikes ? `${selectedStrikes.ceStrike} CE` : 'CE'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('PE')}
+              className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                viewMode === 'PE'
+                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              {selectedStrikes ? `${selectedStrikes.peStrike} PE` : 'PE'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {!selectedStrikes ? (
+        <div className="py-10 px-4 sm:px-6 text-center text-xs text-slate-600 dark:text-slate-400">
+          Advance past the 09:16+ First Red Bar candle to lock the below-₹40 CE &amp; PE contracts and detect their 1m/5m Red Bars.
+        </div>
+      ) : (
+        <div>
+          {(viewMode === 'BOTH' || viewMode === 'CE') && (
+            <SingleOptionChart
+              side="CE"
+              timeframe={timeframe}
+              selectedStrikes={selectedStrikes}
+              candles={ceBars}
+              runningBar={ceRunningBar}
+              activeRedBar={ceRedBar}
+              currentLiveLtp={ceLiveLtp}
+              activePosition={activePosition}
+              closedTrades={closedTrades}
+              alerts={alerts}
+              isDark={isDark}
+            />
+          )}
+
+          {(viewMode === 'BOTH' || viewMode === 'PE') && (
+            <SingleOptionChart
+              side="PE"
+              timeframe={timeframe}
+              selectedStrikes={selectedStrikes}
+              candles={peBars}
+              runningBar={peRunningBar}
+              activeRedBar={peRedBar}
+              currentLiveLtp={peLiveLtp}
+              activePosition={activePosition}
+              closedTrades={closedTrades}
+              alerts={alerts}
+              isDark={isDark}
+            />
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>09:15 Bar: Hatched</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-700 dark:text-amber-300">
+                Amber Box: {timeframe} First Red Bar (CE &amp; PE)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>Entry/Confirm: Closed Candle Only (Spot + Option)</span>
+            </div>
+            <span className="font-mono tabular-nums text-slate-500">
+              <span className="sm:hidden">Swipe chart ↔ · </span>Tap candle for prices
+            </span>
+          </div>
         </div>
       )}
     </div>

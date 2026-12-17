@@ -116,7 +116,25 @@ export default function App() {
     maxTradesPerDay: 2,
     customCeStrike: null,
     customPeStrike: null,
+    customSlByTrade: {},
   });
+
+  const [lotsDraft, setLotsDraft] = useState<string>('3');
+  const [lotSizeDraft, setLotSizeDraft] = useState<string>('65');
+  const [slDraft, setSlDraft] = useState<string>('15');
+  const [activeSlDraft, setActiveSlDraft] = useState<string>('');
+
+  useEffect(() => {
+    setLotsDraft(String(params.lots));
+  }, [params.lots]);
+
+  useEffect(() => {
+    setLotSizeDraft(String(params.lotSize));
+  }, [params.lotSize]);
+
+  useEffect(() => {
+    setSlDraft(String(params.maxRiskPts));
+  }, [params.maxRiskPts]);
 
   type MinuteQuoteMap = Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
   const [recordedQuotesByDate, setRecordedQuotesByDate] = useState<Record<string, MinuteQuoteMap>>(() => {
@@ -296,6 +314,7 @@ export default function App() {
           todayDateIst: liveFeed.todayDateIst,
           expiryDateStr: liveFeed.nseExpiryDate,
           recordedMinuteQuotes: recordedQuotesByDate[liveFeed.todayDateIst],
+          runningBar: liveFeed.runningBar,
         }
       );
     }
@@ -305,6 +324,14 @@ export default function App() {
       todayDateIst: '2026-12-15',
     });
   }, [isUsingLiveBars, liveFeed, stepIndex, params, customBars, recordedQuotesByDate]);
+
+  useEffect(() => {
+    if (snapshot.activePosition) {
+      setActiveSlDraft(snapshot.activePosition.stopLoss.toFixed(2));
+    } else {
+      setActiveSlDraft('');
+    }
+  }, [snapshot.activePosition?.tradeId, snapshot.activePosition?.stopLoss]);
 
   // Freeze closed live trades permanently on exit so subsequent live polls never alter closed trade records
   useEffect(() => {
@@ -1006,13 +1033,18 @@ export default function App() {
               <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
                 <span>Lots</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={params.lots}
-                  onChange={(e) =>
-                    setParams((p) => ({ ...p, lots: Math.max(1, Number(e.target.value) || 1) }))
-                  }
+                  type="text"
+                  inputMode="numeric"
+                  value={lotsDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/[^0-9]/g, '');
+                    setLotsDraft(raw);
+                    const val = Number(raw);
+                    if (Number.isFinite(val) && val >= 1 && val <= 50) {
+                      setParams((p) => ({ ...p, lots: val }));
+                    }
+                  }}
+                  onBlur={() => setLotsDraft(String(params.lots))}
                   className="w-full sm:w-14 min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
                 />
               </label>
@@ -1020,34 +1052,70 @@ export default function App() {
               <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
                 <span>Lot Size</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={params.lotSize}
+                  type="text"
+                  inputMode="numeric"
+                  value={lotSizeDraft}
                   onChange={(e) => {
-                    lotSizeManuallyEditedRef.current = true;
-                    setParams((p) => ({ ...p, lotSize: Math.max(1, Number(e.target.value) || 65) }));
+                    const raw = e.target.value.replace(/[^0-9]/g, '');
+                    setLotSizeDraft(raw);
+                    const val = Number(raw);
+                    if (Number.isFinite(val) && val >= 1 && val <= 500) {
+                      lotSizeManuallyEditedRef.current = true;
+                      setParams((p) => ({ ...p, lotSize: val }));
+                    }
                   }}
+                  onBlur={() => setLotSizeDraft(String(params.lotSize))}
                   className="w-full sm:w-16 min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
                 />
               </label>
 
-              <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
-                <span>Max SL (pts)</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={50}
-                  value={params.maxRiskPts}
-                  onChange={(e) =>
-                    setParams((p) => ({
-                      ...p,
-                      maxRiskPts: Math.max(5, Number(e.target.value) || 15),
-                    }))
-                  }
-                  className="w-full sm:w-14 min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
-                />
-              </label>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
+                <span>SL Risk (pts)</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Decrease Stop-Loss points"
+                    onClick={() =>
+                      setParams((p) => ({
+                        ...p,
+                        maxRiskPts: Math.max(1, Math.round((p.maxRiskPts - 1) * 10) / 10),
+                      }))
+                    }
+                    className="min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-mono text-xs hover:bg-slate-200 dark:hover:bg-slate-700"
+                  >
+                    -
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Stop-Loss risk points"
+                    value={slDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^0-9.]/g, '');
+                      setSlDraft(raw);
+                      const val = Number(raw);
+                      if (Number.isFinite(val) && val >= 1 && val <= 100) {
+                        setParams((p) => ({ ...p, maxRiskPts: val }));
+                      }
+                    }}
+                    onBlur={() => setSlDraft(String(params.maxRiskPts))}
+                    className="w-full sm:w-14 min-h-[42px] sm:min-h-0 px-2 py-1.5 sm:py-1 text-center rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase Stop-Loss points"
+                    onClick={() =>
+                      setParams((p) => ({
+                        ...p,
+                        maxRiskPts: Math.min(100, Math.round((p.maxRiskPts + 1) * 10) / 10),
+                      }))
+                    }
+                    className="min-h-[42px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-mono text-xs hover:bg-slate-200 dark:hover:bg-slate-700"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
 
               <label className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-slate-600 dark:text-slate-400">
                 <span>Max Trades</span>
@@ -1237,7 +1305,7 @@ export default function App() {
               <span className="truncate">
                 {params.customCeStrike || params.customPeStrike
                   ? `Pinned Strikes (${params.expiryPrefix})`
-                  : `₹40 Strikes (${params.expiryPrefix})`}
+                  : `<₹40 Strikes (${params.expiryPrefix})`}
               </span>
               <span className="truncate">
                 {snapshot.optionChainSource === 'FYERS_LIVE'
@@ -1349,17 +1417,51 @@ export default function App() {
                   </span>
                 </p>
               </div>
-              <div>
-                <span className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
-                  Max Stop-Loss ({params.maxRiskPts} pts)
-                </span>
-                <p className="mt-0.5 text-sm font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+                    Stop-Loss ({params.maxRiskPts} pts)
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {[10, 15, 20, 25].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setParams((p) => ({ ...p, maxRiskPts: preset }))}
+                        className={`px-1.5 py-0.5 text-[10px] font-mono rounded border transition-colors ${
+                          params.maxRiskPts === preset
+                            ? 'bg-rose-100 border-rose-300 text-rose-800 dark:bg-rose-500/20 dark:border-rose-500/40 dark:text-rose-300 font-semibold'
+                            : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-[#0b0f17] dark:border-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="text-sm font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
                   -₹{maxSlRiskInr.toLocaleString('en-IN')}{' '}
                   <span className="text-xs font-semibold">({slRiskPct.toFixed(1)}%)</span>
-                  <span className="block sm:inline sm:ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                    (-₹{(params.maxRiskPts * params.lotSize).toLocaleString('en-IN')}/lot)
-                  </span>
                 </p>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Edit SL pts:</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Edit Stop-Loss points"
+                    value={slDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^0-9.]/g, '');
+                      setSlDraft(raw);
+                      const val = Number(raw);
+                      if (Number.isFinite(val) && val >= 1 && val <= 100) {
+                        setParams((p) => ({ ...p, maxRiskPts: val }));
+                      }
+                    }}
+                    onBlur={() => setSlDraft(String(params.maxRiskPts))}
+                    className="w-16 min-h-[34px] sm:min-h-0 px-2 py-0.5 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
+                  />
+                </div>
               </div>
               <div>
                 <span className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
@@ -1478,20 +1580,66 @@ export default function App() {
                         </div>
 
                         <div className="rounded-md bg-slate-800/90 dark:bg-[#0e1524] border border-slate-700/80 px-2.5 sm:px-3 py-2">
-                          <div className="text-[11px] font-sans text-slate-400 truncate">
-                            {ap.tslActive
-                              ? `TSL (Peak ₹${ap.peakLtp.toFixed(0)})`
-                              : ap.t1Booked
-                              ? 'Cost SL (Safe)'
-                              : 'Stop-Loss'}
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-sans text-slate-400">
+                            <span className="truncate">
+                              {ap.tslActive
+                                ? `TSL (Peak ₹${ap.peakLtp.toFixed(0)})`
+                                : ap.t1Booked
+                                ? 'Cost SL (Safe)'
+                                : 'Stop-Loss (Edit ₹)'}
+                            </span>
+                            {!ap.t1Booked &&
+                              !ap.tslActive &&
+                              params.customSlByTrade?.[`${ap.tradeId}-${ap.entryTime}`] !== undefined && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setParams((p) => {
+                                      const next = { ...(p.customSlByTrade ?? {}) };
+                                      delete next[`${ap.tradeId}-${ap.entryTime}`];
+                                      return { ...p, customSlByTrade: next };
+                                    })
+                                  }
+                                  className="text-[10px] underline text-amber-300 hover:text-amber-200 shrink-0"
+                                >
+                                  Auto
+                                </button>
+                              )}
                           </div>
-                          <div
-                            className={`text-sm font-semibold mt-0.5 ${
-                              ap.tslActive ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            ₹{ap.stopLoss.toFixed(2)}
-                          </div>
+                          {!ap.t1Booked && !ap.tslActive ? (
+                            <div className="mt-1 flex items-center gap-1">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                aria-label="Edit active trade stop-loss price"
+                                value={activeSlDraft}
+                                onChange={(e) => {
+                                  const raw = e.target.value.replace(/[^0-9.]/g, '');
+                                  setActiveSlDraft(raw);
+                                  const val = Number(raw);
+                                  if (Number.isFinite(val) && val >= 0.5 && val < ap.entryPrice) {
+                                    setParams((p) => ({
+                                      ...p,
+                                      customSlByTrade: {
+                                        ...(p.customSlByTrade ?? {}),
+                                        [`${ap.tradeId}-${ap.entryTime}`]: Math.round(val * 100) / 100,
+                                      },
+                                    }));
+                                  }
+                                }}
+                                onBlur={() => setActiveSlDraft(ap.stopLoss.toFixed(2))}
+                                className="w-20 min-h-[30px] sm:min-h-0 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-600 text-rose-300 font-semibold text-base sm:text-xs font-mono tabular-nums focus:outline-none focus:border-amber-400"
+                              />
+                            </div>
+                          ) : (
+                            <div
+                              className={`text-sm font-semibold mt-0.5 ${
+                                ap.tslActive ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              ₹{ap.stopLoss.toFixed(2)}
+                            </div>
+                          )}
                           <div className={`text-[10px] font-semibold mt-0.5 ${slPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                             {slPct >= 0 ? '+' : ''}{slPct.toFixed(1)}% {slPct >= 0 ? 'locked' : 'risk'}
                           </div>
@@ -1533,11 +1681,19 @@ export default function App() {
                   );
                 })()}
 
-                {/* Dedicated Options Premium Candlestick Chart */}
+                {/* Dedicated Options Premium Candlestick Charts (CE & PE with 1m/5m + Red Bar) */}
                 <OptionChart
                   selectedStrikes={snapshot.selectedStrikes}
                   ceCandles={snapshot.ceCandles}
                   peCandles={snapshot.peCandles}
+                  ceFiveMinCandles={snapshot.ceFiveMinCandles}
+                  peFiveMinCandles={snapshot.peFiveMinCandles}
+                  ceRunningBar={snapshot.ceRunningBar}
+                  peRunningBar={snapshot.peRunningBar}
+                  ceRedBar1m={snapshot.ceRedBar1m}
+                  ceRedBar5m={snapshot.ceRedBar5m}
+                  peRedBar1m={snapshot.peRedBar1m}
+                  peRedBar5m={snapshot.peRedBar5m}
                   ceLiveLtp={snapshot.ceLiveLtp}
                   peLiveLtp={snapshot.peLiveLtp}
                   activePosition={snapshot.activePosition}
@@ -1648,7 +1804,12 @@ export default function App() {
 
         {activeTab === 'backtest' && <BacktestPanel params={params} isDark={isDark} />}
 
-        {activeTab === 'guide' && <StrategyGuidePanel params={params} />}
+        {activeTab === 'guide' && (
+          <StrategyGuidePanel
+            params={params}
+            onUpdateMaxRiskPts={(pts) => setParams((p) => ({ ...p, maxRiskPts: pts }))}
+          />
+        )}
 
         {activeTab === 'python' && <PythonSourcePanel />}
       </main>

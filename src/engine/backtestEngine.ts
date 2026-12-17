@@ -175,12 +175,18 @@ function pickNearest40Strike(
 ): { strike: number; ltp: number } {
   const atm = Math.round(spot / 50) * 50;
   const candidates: Array<{ strike: number; ltp: number }> = [];
-  for (let s = atm - 900; s <= atm + 900; s += 50) {
+  for (let s = atm - 1500; s <= atm + 1500; s += 50) {
     candidates.push({ strike: s, ltp: bsOptionLtp(spot, s, side, remDays, ivPct) });
   }
-  const inWindow = candidates.filter((c) => c.ltp >= 25 && c.ltp <= 50);
-  const pool = inWindow.length > 0 ? inWindow : candidates;
-  return pool.sort((a, b) => Math.abs(a.ltp - 40) - Math.abs(b.ltp - 40))[0];
+  const below40Preferred = candidates.filter((c) => c.ltp >= 15 && c.ltp < 40);
+  const below40Any =
+    below40Preferred.length > 0
+      ? below40Preferred
+      : candidates.filter((c) => c.ltp > 0 && c.ltp < 40);
+  if (below40Any.length > 0) {
+    return below40Any.sort((a, b) => b.ltp - a.ltp)[0];
+  }
+  return candidates.sort((a, b) => a.ltp - b.ltp)[0];
 }
 
 interface DayTradeOut {
@@ -275,21 +281,13 @@ function simulateSingleDay(
     const strike = side === 'CE' ? ceStrike : peStrike;
     const symbol = side === 'CE' ? ceSymbol : peSymbol;
     const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
+    const optOpen = bsOptionLtp(bar.open, strike, side, remDays, iv);
     const entryLtp = bsOptionLtp(bar.close, strike, side, remDays, iv);
-    if (entryLtp < 12) return null;
+    if (entryLtp < 12 || entryLtp <= optOpen) return null;
 
-    const optLow = Math.min(
-      bsOptionLtp(bar.high, strike, side, remDays, iv),
-      bsOptionLtp(bar.low, strike, side, remDays, iv)
-    );
-    let risk = params.maxRiskPts;
-    let stopLoss: number;
-    if (entryLtp - optLow >= 12 && entryLtp - optLow <= params.maxRiskPts) {
-      stopLoss = round2(Math.max(1, optLow));
-      risk = round2(entryLtp - stopLoss);
-    } else {
-      stopLoss = round2(Math.max(1, entryLtp - risk));
-    }
+    const requestedRisk = Math.max(1, round2(params.maxRiskPts));
+    const stopLoss = round2(Math.max(1, entryLtp - requestedRisk));
+    const risk = Math.max(1, round2(entryLtp - stopLoss));
     tradeCounter += 1;
     return {
       side,
@@ -404,7 +402,16 @@ function simulateSingleDay(
     if (bar.close < redLow || bar.low < redLow) brokeLowPrev = true;
     if (bar.close > redHigh || bar.high > redHigh) brokeHighPrev = true;
 
-    if (brokeLowPrev && !sweepFired && bar.close > redMid) {
+    const isOptClosedBullish = (side: 'CE' | 'PE', b: HistoricalIntradayBar): boolean => {
+      const strike = side === 'CE' ? ceStrike : peStrike;
+      const remDays = getRemainingTradingDaysForBar(day.weekday, b.timeStr);
+      return (
+        bsOptionLtp(b.close, strike, side, remDays, iv) >
+        bsOptionLtp(b.open, strike, side, remDays, iv)
+      );
+    };
+
+    if (brokeLowPrev && !sweepFired && bar.close > redMid && isOptClosedBullish('CE', bar)) {
       sweepFired = true;
       if (activePos && activePos.side === 'PE') {
         const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
@@ -420,7 +427,7 @@ function simulateSingleDay(
       continue;
     }
 
-    if (brokeHighPrev && !sweepFired && bar.close < redMid) {
+    if (brokeHighPrev && !sweepFired && bar.close < redMid && isOptClosedBullish('PE', bar)) {
       sweepFired = true;
       if (activePos && activePos.side === 'CE') {
         const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
@@ -440,10 +447,10 @@ function simulateSingleDay(
     if (bar.close <= redHigh) ceArmed = true;
 
     if (!activePos && !closedThisBar && canOpenNewTrade() && bar.timeStr < '14:30') {
-      if (peArmed && bar.close < redLow) {
+      if (peArmed && bar.close < redLow && isOptClosedBullish('PE', bar)) {
         peArmed = false;
         activePos = openLeg('PE', bar, params.lots);
-      } else if (ceArmed && bar.close > redHigh) {
+      } else if (ceArmed && bar.close > redHigh && isOptClosedBullish('CE', bar)) {
         ceArmed = false;
         activePos = openLeg('CE', bar, params.lots);
       }

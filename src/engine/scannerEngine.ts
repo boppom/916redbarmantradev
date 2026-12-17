@@ -135,6 +135,13 @@ export interface LiveChainOverride {
   todayDateIst?: string;
   expiryDateStr?: string | null;
   recordedMinuteQuotes?: Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
+  runningBar?: {
+    timeStr: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+  } | null;
 }
 
 export interface StrategyParams {
@@ -147,6 +154,7 @@ export interface StrategyParams {
   maxTradesPerDay?: number; // 0 = unlimited, default 2
   customCeStrike?: number | null;
   customPeStrike?: number | null;
+  customSlByTrade?: Record<string, number>; // key: `${tradeId}-${entryTime}`
 }
 
 export interface OptionCandle {
@@ -155,6 +163,7 @@ export interface OptionCandle {
   high: number;
   low: number;
   close: number;
+  isClosed?: boolean;
 }
 
 export interface SimulationSnapshot {
@@ -183,6 +192,14 @@ export interface SimulationSnapshot {
   peLiveLtp: number | null;
   ceCandles: OptionCandle[];
   peCandles: OptionCandle[];
+  ceFiveMinCandles: OptionCandle[];
+  peFiveMinCandles: OptionCandle[];
+  ceRunningBar: OptionCandle | null;
+  peRunningBar: OptionCandle | null;
+  ceRedBar1m: RedBarReference | null;
+  ceRedBar5m: RedBarReference | null;
+  peRedBar1m: RedBarReference | null;
+  peRedBar5m: RedBarReference | null;
 }
 
 const SESSION_BARS_RAW: Array<[string, number, number, number, number, number]> = [
@@ -473,7 +490,7 @@ function buildOptionChain(
   const atm = Math.round(spot / 50) * 50;
   const dteDays = getRemainingTradingDaysToTuesdayExpiry(timeStr, todayDateIst, expiryDateStr);
   const rows: OptionChainRow[] = [];
-  for (let strike = atm - 850; strike <= atm + 850; strike += 50) {
+  for (let strike = atm - 1500; strike <= atm + 1500; strike += 50) {
     const ceSymbol = `${expiryPrefix}${strike}CE`;
     const peSymbol = `${expiryPrefix}${strike}PE`;
     const ceGreeks = calibratedModel
@@ -520,6 +537,50 @@ function buildFiveMinCandles(sessionCandles: Candle[]): FiveMinCandle[] {
     });
   }
   return result;
+}
+
+function buildOptionFiveMinCandles(optCandles: OptionCandle[]): OptionCandle[] {
+  const buckets = new Map<string, OptionCandle[]>();
+  for (const c of optCandles) {
+    const [hh, mm] = c.timeStr.split(':').map(Number);
+    const bucketMin = Math.floor(mm / 5) * 5;
+    const bucketStr = `${String(hh).padStart(2, '0')}:${String(bucketMin).padStart(2, '0')}`;
+    const arr = buckets.get(bucketStr) ?? [];
+    arr.push(c);
+    buckets.set(bucketStr, arr);
+  }
+  const result: OptionCandle[] = [];
+  for (const [timeStr, bars] of buckets.entries()) {
+    result.push({
+      timeStr,
+      open: bars[0].open,
+      high: Math.max(...bars.map((b) => b.high)),
+      low: Math.min(...bars.map((b) => b.low)),
+      close: bars[bars.length - 1].close,
+      isClosed: bars.length >= 5,
+    });
+  }
+  return result;
+}
+
+function findOptionRedBar(
+  optCandles: OptionCandle[],
+  timeframe: '1-MIN' | '5-MIN'
+): RedBarReference | null {
+  const minTime = timeframe === '1-MIN' ? '09:16' : '09:20';
+  const match = optCandles.find(
+    (b) => b.timeStr >= minTime && b.isClosed !== false && b.close < b.open
+  );
+  if (!match) return null;
+  return {
+    timeframe,
+    barTime: match.timeStr,
+    open: match.open,
+    high: match.high,
+    low: match.low,
+    close: match.close,
+    mid: round2((match.high + match.low) / 2),
+  };
 }
 
 export function runSimulationUpToStep(
@@ -687,12 +748,31 @@ export function runSimulationUpToStep(
     return getCalibratedGreeks(spotPrice, strike, side, timeStr).price;
   };
 
-  const getOptBarLow = (sym: string, spotBar: Candle): number => {
+  const getClosedOptCandle = (
+    sym: string,
+    bar: Candle
+  ): { open: number; high: number; low: number; close: number } => {
     const { strike, side } = parseStrikeFromSymbol(sym, params.expiryPrefix);
-    return Math.min(
-      getCalibratedGreeks(spotBar.high, strike, side, spotBar.timeStr).price,
-      getCalibratedGreeks(spotBar.low, strike, side, spotBar.timeStr).price
-    );
+    const open = getCalibratedGreeks(bar.open, strike, side, bar.timeStr).price;
+    let close = getCalibratedGreeks(bar.close, strike, side, bar.timeStr).price;
+    const recorded = recordedQuotes?.[bar.timeStr]?.[strike];
+    if (recorded) {
+      const recVal = side === 'CE' ? recorded.ceLtp : recorded.peLtp;
+      if (recVal > 0) close = recVal;
+    }
+    const p1 = getCalibratedGreeks(bar.high, strike, side, bar.timeStr).price;
+    const p2 = getCalibratedGreeks(bar.low, strike, side, bar.timeStr).price;
+    return {
+      open,
+      high: Math.max(open, close, p1, p2),
+      low: Math.min(open, close, p1, p2),
+      close,
+    };
+  };
+
+  const isClosedOptionConfirmed = (sym: string, bar: Candle): boolean => {
+    const optBar = getClosedOptCandle(sym, bar);
+    return optBar.close > optBar.open;
   };
 
   const logTrade = (
@@ -732,26 +812,24 @@ export function runSimulationUpToStep(
     reason: string,
     title: string,
     category: AlertCategory,
-    lotsOverride?: number,
-    useLiveChain: boolean = false
+    lotsOverride?: number
   ): ActivePosition => {
-    const entryLtp = getOptLtp(symbol, bar.close, bar.timeStr, useLiveChain);
-    const optLow = getOptBarLow(symbol, bar);
-    let risk = params.maxRiskPts;
-    let stopLoss: number;
-
-    if (entryLtp - optLow >= 12 && entryLtp - optLow <= params.maxRiskPts) {
-      stopLoss = round2(optLow);
-      risk = round2(entryLtp - stopLoss);
-    } else {
-      stopLoss = round2(Math.max(1, entryLtp - risk));
+    // Strictly evaluate entry on closed candle prices (never mid-minute unclosed ticks)
+    const entryLtp = getOptLtp(symbol, bar.close, bar.timeStr, false, false);
+    const requestedRisk = Math.max(1, round2(params.maxRiskPts));
+    let stopLoss = round2(Math.max(1, entryLtp - requestedRisk));
+    const nextTradeId = tradeCounter + 1;
+    const customSl = params.customSlByTrade?.[`${nextTradeId}-${bar.timeStr}`];
+    if (typeof customSl === 'number' && customSl >= 0.5 && customSl < entryLtp) {
+      stopLoss = round2(customSl);
     }
+    const risk = Math.max(1, round2(entryLtp - stopLoss));
 
     const target1 = round2(entryLtp + risk * 2);
     const target2 = round2(entryLtp + risk * 3);
     const lots = lotsOverride ?? params.lots;
 
-    tradeCounter += 1;
+    tradeCounter = nextTradeId;
     const pos: ActivePosition = {
       tradeId: tradeCounter,
       side,
@@ -791,10 +869,10 @@ export function runSimulationUpToStep(
     return pos;
   };
 
-  // Process each closed candle sequentially
+  // Process each closed candle sequentially (never unclosed forming bars)
   for (let i = 0; i < visibleSession.length; i++) {
     const bar = visibleSession[i];
-    const isLatestLiveBar = isLiveFeed && i === visibleSession.length - 1;
+    const isLatestClosedBar = isLiveFeed && i === visibleSession.length - 1;
 
     // Check 5-min First Red Bar on closed 5-min bars >= 09:20
     if (!redBar5m) {
@@ -862,7 +940,7 @@ export function runSimulationUpToStep(
           bar.timeStr,
           impliedIvUsed,
           todayDateIst,
-          isLatestLiveBar ? liveRows : null,
+          isLatestClosedBar ? liveRows : null,
           forwardBasis,
           getCalibratedGreeks,
           expiryDateStr
@@ -886,15 +964,28 @@ export function runSimulationUpToStep(
               isLockedPe: false,
             };
           }
-          const filtered = chain.filter((r) => {
+          const below40Preferred = chain.filter((r) => {
             const ltp = type === 'CE' ? r.ceLtp : r.peLtp;
-            return ltp >= 25 && ltp <= 50;
+            return ltp >= 15 && ltp < 40;
           });
-          const pool = filtered.length > 0 ? filtered : chain;
-          return [...pool].sort((a, b) => {
+          const below40Any =
+            below40Preferred.length > 0
+              ? below40Preferred
+              : chain.filter((r) => {
+                  const ltp = type === 'CE' ? r.ceLtp : r.peLtp;
+                  return ltp > 0 && ltp < 40;
+                });
+          if (below40Any.length > 0) {
+            return [...below40Any].sort((a, b) => {
+              const la = type === 'CE' ? a.ceLtp : a.peLtp;
+              const lb = type === 'CE' ? b.ceLtp : b.peLtp;
+              return lb - la;
+            })[0];
+          }
+          return [...chain].sort((a, b) => {
             const la = type === 'CE' ? a.ceLtp : a.peLtp;
             const lb = type === 'CE' ? b.ceLtp : b.peLtp;
-            return Math.abs(la - 40) - Math.abs(lb - 40);
+            return la - lb;
           })[0];
         };
 
@@ -917,8 +1008,8 @@ export function runSimulationUpToStep(
           title: isCustom
             ? 'Custom Broker Strikes Pinned'
             : optionChainSource === 'FYERS_LIVE'
-            ? `₹40 Strikes Selected (Fyers IV ${impliedIvUsed.toFixed(1)}%)`
-            : `₹40 Strikes Selected (Live IV ${impliedIvUsed.toFixed(1)}%)`,
+            ? `Below-₹40 Strikes Selected (Fyers IV ${impliedIvUsed.toFixed(1)}%)`
+            : `Below-₹40 Strikes Selected (Live IV ${impliedIvUsed.toFixed(1)}%)`,
           detail: `${selectedStrikes.ceSymbol} @ ₹${selectedStrikes.ceEntryScanLtp.toFixed(2)}  ·  ${selectedStrikes.peSymbol} @ ₹${selectedStrikes.peEntryScanLtp.toFixed(2)}`,
         });
       } else {
@@ -933,11 +1024,11 @@ export function runSimulationUpToStep(
       continue;
     }
 
-    // Manage active position SL / T1 / T2 / Last-Lot Profit-Lock TSL
+    // Manage active position SL / T1 / T2 / Last-Lot Profit-Lock TSL strictly on closed bar prices
     let closedThisBar = false;
     const useLastLotTsl = params.enableLastLotTsl !== false;
     if (activePos) {
-      const ltp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, isLatestLiveBar);
+      const ltp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
       activePos.currentLtp = ltp;
       activePos.peakLtp = Math.max(activePos.peakLtp, ltp);
       activePos.unrealizedPnl = round2(
@@ -1066,11 +1157,16 @@ export function runSimulationUpToStep(
       brokeHighPreviously = true;
     }
 
-    // Rule 5: Liquidity Sweep & Reversal Flip Detection
-    if (brokeLowPreviously && !sweepAlertFired && bar.close > redBar1m.mid) {
+    // Rule 5: Liquidity Sweep & Reversal Flip Detection (requires Spot + Option closed candle confirmation)
+    if (
+      brokeLowPreviously &&
+      !sweepAlertFired &&
+      bar.close > redBar1m.mid &&
+      isClosedOptionConfirmed(selectedStrikes.ceSymbol, bar)
+    ) {
       sweepAlertFired = true;
       if (activePos && activePos.side === 'PE') {
-        const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, isLatestLiveBar);
+        const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
         logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
         alerts.unshift({
           id: `${bar.timeStr}-EXIT-PE`,
@@ -1090,20 +1186,24 @@ export function runSimulationUpToStep(
           'CE',
           selectedStrikes.ceSymbol,
           bar,
-          `Spot swept below ${redBar1m.low.toFixed(2)} then closed at ${bar.close.toFixed(2)} > Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+          `Closed Spot (${bar.close.toFixed(2)} > Mid ${redBar1m.mid.toFixed(2)}) & closed CE candle green confirmed (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
           'LIQUIDITY SWEEP REVERSAL ALERT (CE FLIP)',
           'SWEEP',
-          flipLots,
-          isLatestLiveBar
+          flipLots
         );
       }
       continue;
     }
 
-    if (brokeHighPreviously && !sweepAlertFired && bar.close < redBar1m.mid) {
+    if (
+      brokeHighPreviously &&
+      !sweepAlertFired &&
+      bar.close < redBar1m.mid &&
+      isClosedOptionConfirmed(selectedStrikes.peSymbol, bar)
+    ) {
       sweepAlertFired = true;
       if (activePos && activePos.side === 'CE') {
-        const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, isLatestLiveBar);
+        const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
         logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
         alerts.unshift({
           id: `${bar.timeStr}-EXIT-CE`,
@@ -1123,11 +1223,10 @@ export function runSimulationUpToStep(
           'PE',
           selectedStrikes.peSymbol,
           bar,
-          `Spot swept above ${redBar1m.high.toFixed(2)} then closed at ${bar.close.toFixed(2)} < Mid ${redBar1m.mid.toFixed(2)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+          `Closed Spot (${bar.close.toFixed(2)} < Mid ${redBar1m.mid.toFixed(2)}) & closed PE candle green confirmed (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
           'LIQUIDITY SWEEP REVERSAL ALERT (PE FLIP)',
           'SWEEP',
-          flipLots,
-          isLatestLiveBar
+          flipLots
         );
       }
       continue;
@@ -1141,31 +1240,35 @@ export function runSimulationUpToStep(
       ceArmed = true;
     }
 
-    // Rule 4: Standard Closed-Candle Entry Signals (require fresh break & never on the exit candle)
+    // Rule 4: Standard Closed-Candle Entry Signals (require both Spot AND Option closed-candle confirmation)
     if (!activePos && !closedThisBar && canOpenNewTrade()) {
-      if (peArmed && bar.close < redBar1m.low) {
+      if (
+        peArmed &&
+        bar.close < redBar1m.low &&
+        isClosedOptionConfirmed(selectedStrikes.peSymbol, bar)
+      ) {
         peArmed = false;
         activePos = openPosition(
           'PE',
           selectedStrikes.peSymbol,
           bar,
-          `Closed 1m candle (${bar.close.toFixed(2)}) strictly below 1m Red Bar Low (${redBar1m.low.toFixed(2)})`,
+          `Closed 1m Spot (${bar.close.toFixed(2)} < RB Low ${redBar1m.low.toFixed(2)}) & closed PE candle green confirmed`,
           'PE BUY SIGNAL',
-          'SIGNAL',
-          undefined,
-          isLatestLiveBar
+          'SIGNAL'
         );
-      } else if (ceArmed && bar.close > redBar1m.high) {
+      } else if (
+        ceArmed &&
+        bar.close > redBar1m.high &&
+        isClosedOptionConfirmed(selectedStrikes.ceSymbol, bar)
+      ) {
         ceArmed = false;
         activePos = openPosition(
           'CE',
           selectedStrikes.ceSymbol,
           bar,
-          `Closed 1m candle (${bar.close.toFixed(2)}) strictly above 1m Red Bar High (${redBar1m.high.toFixed(2)})`,
+          `Closed 1m Spot (${bar.close.toFixed(2)} > RB High ${redBar1m.high.toFixed(2)}) & closed CE candle green confirmed`,
           'CE BUY SIGNAL',
-          'SIGNAL',
-          undefined,
-          isLatestLiveBar
+          'SIGNAL'
         );
       }
     }
@@ -1224,7 +1327,7 @@ export function runSimulationUpToStep(
   const totalUnrealizedPnl = activePos ? activePos.unrealizedPnl : 0;
 
   const buildOptSeries = (strike: number, side: 'CE' | 'PE'): OptionCandle[] =>
-    visibleSession.map((b, idx) => {
+    visibleSession.map((b) => {
       const o = getCalibratedGreeks(b.open, strike, side, b.timeStr).price;
       let c = getCalibratedGreeks(b.close, strike, side, b.timeStr).price;
       const p1 = getCalibratedGreeks(b.high, strike, side, b.timeStr).price;
@@ -1234,21 +1337,54 @@ export function runSimulationUpToStep(
         const recVal = side === 'CE' ? recorded.ceLtp : recorded.peLtp;
         if (recVal > 0) c = recVal;
       }
-      if (idx === visibleSession.length - 1 && liveRows) {
-        const liveVal = getLiveChainQuote(strike, side);
-        if (liveVal !== null && liveVal > 0) c = liveVal;
-      }
       return {
         timeStr: b.timeStr,
         open: o,
         high: Math.max(o, c, p1, p2),
         low: Math.min(o, c, p1, p2),
         close: c,
+        isClosed: true,
       };
     });
 
   const ceCandles = selectedStrikes ? buildOptSeries(selectedStrikes.ceStrike, 'CE') : [];
   const peCandles = selectedStrikes ? buildOptSeries(selectedStrikes.peStrike, 'PE') : [];
+  const ceFiveMinCandles = buildOptionFiveMinCandles(ceCandles);
+  const peFiveMinCandles = buildOptionFiveMinCandles(peCandles);
+  const ceRedBar1m = findOptionRedBar(ceCandles, '1-MIN');
+  const ceRedBar5m = findOptionRedBar(ceFiveMinCandles, '5-MIN');
+  const peRedBar1m = findOptionRedBar(peCandles, '1-MIN');
+  const peRedBar5m = findOptionRedBar(peFiveMinCandles, '5-MIN');
+
+  const buildRunningOptBar = (strike: number, side: 'CE' | 'PE'): OptionCandle | null => {
+    const rb = liveChainOverride?.runningBar;
+    if (!isLiveFeed || !rb) return null;
+    if (visibleSession.some((b) => b.timeStr === rb.timeStr)) return null;
+    const o = getCalibratedGreeks(rb.open, strike, side, rb.timeStr).price;
+    const p1 = getCalibratedGreeks(rb.high, strike, side, rb.timeStr).price;
+    const p2 = getCalibratedGreeks(rb.low, strike, side, rb.timeStr).price;
+    const liveQuote = getLiveChainQuote(strike, side);
+    const c =
+      liveQuote !== null && liveQuote > 0
+        ? liveQuote
+        : getCalibratedGreeks(rb.close, strike, side, rb.timeStr).price;
+    return {
+      timeStr: rb.timeStr,
+      open: o,
+      high: Math.max(o, c, p1, p2),
+      low: Math.min(o, c, p1, p2),
+      close: c,
+      isClosed: false,
+    };
+  };
+
+  const ceRunningBar = selectedStrikes
+    ? buildRunningOptBar(selectedStrikes.ceStrike, 'CE')
+    : null;
+  const peRunningBar = selectedStrikes
+    ? buildRunningOptBar(selectedStrikes.peStrike, 'PE')
+    : null;
+
   const remainingDteDays = getRemainingTradingDaysToTuesdayExpiry(
     latestBar.timeStr,
     todayDateIst,
@@ -1304,6 +1440,14 @@ export function runSimulationUpToStep(
       : null,
     ceCandles,
     peCandles,
+    ceFiveMinCandles,
+    peFiveMinCandles,
+    ceRunningBar,
+    peRunningBar,
+    ceRedBar1m,
+    ceRedBar5m,
+    peRedBar1m,
+    peRedBar5m,
   };
 }
 

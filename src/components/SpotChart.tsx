@@ -555,7 +555,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             <span className="text-sky-700 dark:text-sky-300">Blue Ribbon: SMA-30/31</span>
           </div>
           <span className="font-mono tabular-nums text-slate-500">
-            <span className="sm:hidden">Swipe chart ↔ · </span>Closed-Candle Evaluation
+            <span className="sm:hidden">Swipe chart ↔ · </span>Closed-Candle Only (Spot + Option)
           </span>
         </div>
       </div>

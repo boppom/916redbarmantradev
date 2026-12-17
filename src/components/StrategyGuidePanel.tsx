@@ -3,10 +3,20 @@ import { StrategyParams } from '../engine/scannerEngine';
 
 interface StrategyGuidePanelProps {
   params: StrategyParams;
+  onUpdateMaxRiskPts?: (pts: number) => void;
 }
 
-export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({ params }) => {
-  const [plannedPremium, setPlannedPremium] = useState<number>(40);
+export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
+  params,
+  onUpdateMaxRiskPts,
+}) => {
+  const [plannedPremium, setPlannedPremium] = useState<number>(38);
+  const [premiumDraft, setPremiumDraft] = useState<string>('38');
+  const [slDraft, setSlDraft] = useState<string>(String(params.maxRiskPts));
+
+  React.useEffect(() => {
+    setSlDraft(String(params.maxRiskPts));
+  }, [params.maxRiskPts]);
 
   const totalQty = params.lots * params.lotSize;
   const capitalRequired = plannedPremium * totalQty;
@@ -43,17 +53,47 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({ params }
             </p>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-            <span>Planned Option Entry (₹)</span>
-            <input
-              type="number"
-              min={20}
-              max={100}
-              value={plannedPremium}
-              onChange={(e) => setPlannedPremium(Math.max(1, Number(e.target.value) || 40))}
-              className="w-24 min-h-[42px] sm:min-h-0 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
-            />
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            {onUpdateMaxRiskPts && (
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                <span>Stop-Loss (pts)</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={slDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/[^0-9.]/g, '');
+                    setSlDraft(raw);
+                    const val = Number(raw);
+                    if (Number.isFinite(val) && val >= 1 && val <= 100) {
+                      onUpdateMaxRiskPts(val);
+                    }
+                  }}
+                  onBlur={() => setSlDraft(String(params.maxRiskPts))}
+                  className="w-20 min-h-[42px] sm:min-h-0 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
+                />
+              </label>
+            )}
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+              <span>Planned Entry (₹)</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={premiumDraft}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/[^0-9.]/g, '');
+                  setPremiumDraft(raw);
+                  const val = Number(raw);
+                  if (Number.isFinite(val) && val >= 5 && val <= 500) {
+                    setPlannedPremium(val);
+                  }
+                }}
+                onBlur={() => setPremiumDraft(String(plannedPremium))}
+                className="w-20 min-h-[42px] sm:min-h-0 px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#0b0f17] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-xs focus:outline-none focus:border-amber-500"
+              />
+            </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 pt-4 font-mono tabular-nums">
@@ -132,13 +172,13 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({ params }
               <strong className="text-slate-900 dark:text-slate-100">Lock First 1m Red Bar (09:16+):</strong> Wait for the first 1-minute candle from 09:16 onwards that closes Red (<code className="font-mono text-rose-600 dark:text-rose-300">Close &lt; Open</code>). Mark its <code className="font-mono text-emerald-700 dark:text-emerald-300">High</code>, <code className="font-mono text-amber-700 dark:text-amber-300">Mid</code>, and <code className="font-mono text-rose-600 dark:text-rose-300">Low</code>.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-100">Pick ₹40 Strikes (₹25–₹50):</strong> Immediately select one CE strike and one PE strike from the weekly chain trading closest to ₹40 (within ₹25–₹50).
+              <strong className="text-slate-900 dark:text-slate-100">Pick Below-₹40 Strikes (&lt; ₹40):</strong> Immediately select one CE strike and one PE strike from the weekly chain trading closest to and strictly below ₹40 (₹15–₹39.99).
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-100">Closed-Candle Breakout/Breakdown:</strong> Never enter on a running tick. Buy <strong>CE</strong> only when a 1m Spot candle closes strictly above <code className="font-mono text-emerald-700 dark:text-emerald-300">Red Bar High</code>; buy <strong>PE</strong> only when a 1m Spot candle closes strictly below <code className="font-mono text-rose-600 dark:text-rose-300">Red Bar Low</code>.
+              <strong className="text-slate-900 dark:text-slate-100">Closed-Candle Confirmation (Spot + Option):</strong> Never enter on a running tick. Buy <strong>CE</strong> only when a 1m Spot candle closes strictly above <code className="font-mono text-emerald-700 dark:text-emerald-300">Red Bar High</code> AND the CE option&apos;s closed 1m candle closes green (<code className="font-mono">Close &gt; Open</code>); buy <strong>PE</strong> only when Spot closes below <code className="font-mono text-rose-600 dark:text-rose-300">Red Bar Low</code> AND the PE option&apos;s closed 1m candle closes green.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-100">Liquidity Sweep Flip:</strong> If Spot breaks below Low (triggering PE) and then snaps back to close strictly above <code className="font-mono text-amber-700 dark:text-amber-300">Red Bar Mid</code>, exit PE immediately and flip into CE (and vice versa if Spot breaks High then closes below Mid).
+              <strong className="text-slate-900 dark:text-slate-100">Liquidity Sweep Flip:</strong> If Spot breaks below Low (triggering PE) and then snaps back to close strictly above <code className="font-mono text-amber-700 dark:text-amber-300">Red Bar Mid</code> with CE closed-candle confirmation, exit PE immediately and flip into CE (and vice versa if Spot breaks High then closes below Mid with PE closed-candle confirmation).
             </li>
           </ol>
         </section>
@@ -149,7 +189,7 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({ params }
           </h3>
           <div className="space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
             <p>
-              <strong className="text-slate-900 dark:text-slate-100">Stop-Loss (SL) &amp; 1R Risk:</strong> Placed at the entry candle&apos;s option low (when risk is 12–{params.maxRiskPts} pts) or capped at <code className="font-mono text-rose-600 dark:text-rose-300">Entry - {params.maxRiskPts} pts</code>. For example, if you buy at <strong>₹40</strong> with SL at <strong>₹25</strong>, your <code className="font-mono">1R Risk = 40 - 25 = 15 pts</code>.
+              <strong className="text-slate-900 dark:text-slate-100">Editable Stop-Loss (SL) &amp; 1R Risk:</strong> Set any SL risk distance (e.g., 5–50 pts, default {params.maxRiskPts} pts) from the toolbar, Risk Strip, or Active Trade card: <code className="font-mono text-rose-600 dark:text-rose-300">SL = Entry - {params.maxRiskPts} pts</code>. For example, if you buy at <strong>₹38</strong> with {params.maxRiskPts} pts SL, your <code className="font-mono">1R Risk = {params.maxRiskPts} pts</code>.
             </p>
             <p>
               <strong className="text-slate-900 dark:text-slate-100">How 1:2 &amp; 1:3 Targets Are Calculated:</strong> Target 1 (<code className="font-mono text-sky-700 dark:text-sky-300">1:2 RR = Entry + 2 × Risk</code>) = <code className="font-mono">40 + 30 = ₹70</code>. Target 2 (<code className="font-mono text-emerald-700 dark:text-emerald-300">1:3 RR = Entry + 3 × Risk</code>) = <code className="font-mono">40 + 45 = ₹85</code>.

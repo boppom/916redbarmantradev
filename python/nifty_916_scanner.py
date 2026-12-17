@@ -96,9 +96,9 @@ class StrategyConfig:
     expiry_prefix: str = field(default_factory=get_current_week_nifty_expiry)
     lot_size: int = 65                       # Default Nifty 50 lot size (configurable)
     lots: int = 3                            # Default 3 lots for partial profit booking
-    target_premium: float = 40.0             # Ideal option LTP target
-    min_premium: float = 25.0                # Lower bound of ₹25–₹50 filter
-    max_premium: float = 50.0                # Upper bound of ₹25–₹50 filter
+    target_premium: float = 39.99            # Ideal option LTP target (< ₹40)
+    min_premium: float = 15.0                # Lower bound of < ₹40 filter
+    max_premium: float = 39.99               # Upper bound strictly below ₹40
     max_risk_pts: float = 15.0               # Max SL risk points on option premium (15–20 pts)
     enable_2x_flip: bool = False             # Double lots on Liquidity Sweep reversal flip
     enable_last_lot_tsl: bool = True         # Trail last 1 lot past 1:3 RR with Profit-Lock TSL
@@ -879,13 +879,16 @@ class Strategy916Scanner:
             sub = chain[
                 (chain["option_type"] == opt_type)
                 & (chain["ltp"] >= self.config.min_premium)
-                & (chain["ltp"] <= self.config.max_premium)
+                & (chain["ltp"] < 40.0)
             ].copy()
             if sub.empty:
-                # Fallback to nearest ₹40 across available chain if spread is wide
-                sub = chain[chain["option_type"] == opt_type].copy()
-            sub["dist_40"] = (sub["ltp"] - self.config.target_premium).abs()
-            best = sub.sort_values("dist_40").iloc[0]
+                sub = chain[(chain["option_type"] == opt_type) & (chain["ltp"] > 0) & (chain["ltp"] < 40.0)].copy()
+            if not sub.empty:
+                best = sub.sort_values("ltp", ascending=False).iloc[0]
+                return str(best["symbol"]), int(best["strike"]), float(best["ltp"])
+            # Emergency fallback only if all strikes are >= ₹40
+            sub = chain[chain["option_type"] == opt_type].copy()
+            best = sub.sort_values("ltp", ascending=True).iloc[0]
             return str(best["symbol"]), int(best["strike"]), float(best["ltp"])
 
         ce_sym, ce_strike, ce_ltp = pick_best("CE")
