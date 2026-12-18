@@ -399,8 +399,22 @@ function simulateSingleDay(
       }
     }
 
-    if (bar.close < redLow || bar.low < redLow) brokeLowPrev = true;
-    if (bar.close > redHigh || bar.high > redHigh) brokeHighPrev = true;
+    if (activePos && activePos.side === 'CE' && bar.close < redLow) {
+      const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
+      const exitLtp = bsOptionLtp(bar.close, activePos.strike, 'CE', remDays, iv);
+      closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Opposite Red Bar Low Breakdown Exit');
+      activePos = null;
+      closedThisBar = true;
+    } else if (activePos && activePos.side === 'PE' && bar.close > redHigh) {
+      const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
+      const exitLtp = bsOptionLtp(bar.close, activePos.strike, 'PE', remDays, iv);
+      closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Opposite Red Bar High Breakout Exit');
+      activePos = null;
+      closedThisBar = true;
+    }
+
+    if (bar.close < redLow) brokeLowPrev = true;
+    if (bar.close > redHigh) brokeHighPrev = true;
 
     const isOptClosedBullish = (side: 'CE' | 'PE', b: HistoricalIntradayBar): boolean => {
       const strike = side === 'CE' ? ceStrike : peStrike;

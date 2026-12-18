@@ -218,6 +218,11 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
           >
             {side}
           </span>
+          {activePosition && activePosition.symbol === contractSymbol && (
+            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-400 text-slate-950">
+              ACTIVE
+            </span>
+          )}
           <span
             className={`text-xs font-mono font-semibold truncate ${
               side === 'CE'
@@ -823,36 +828,41 @@ export const OptionChart: React.FC<OptionChartProps> = ({
         </div>
       ) : (
         <div>
-          {(viewMode === 'BOTH' || viewMode === 'CE') && (
-            <SingleOptionChart
-              side="CE"
-              timeframe={timeframe}
-              selectedStrikes={selectedStrikes}
-              candles={ceBars}
-              runningBar={ceRunningBar}
-              activeRedBar={ceRedBar}
-              currentLiveLtp={ceLiveLtp}
-              activePosition={activePosition}
-              closedTrades={closedTrades}
-              alerts={alerts}
-              isDark={isDark}
-            />
-          )}
-
-          {(viewMode === 'BOTH' || viewMode === 'PE') && (
-            <SingleOptionChart
-              side="PE"
-              timeframe={timeframe}
-              selectedStrikes={selectedStrikes}
-              candles={peBars}
-              runningBar={peRunningBar}
-              activeRedBar={peRedBar}
-              currentLiveLtp={peLiveLtp}
-              activePosition={activePosition}
-              closedTrades={closedTrades}
-              alerts={alerts}
-              isDark={isDark}
-            />
+          {((viewMode === 'BOTH'
+            ? (activePosition?.side === 'PE' ? (['PE', 'CE'] as const) : (['CE', 'PE'] as const))
+            : ([viewMode] as const))
+          ).map((chartSide) =>
+            chartSide === 'CE' ? (
+              <SingleOptionChart
+                key="CE"
+                side="CE"
+                timeframe={timeframe}
+                selectedStrikes={selectedStrikes}
+                candles={ceBars}
+                runningBar={ceRunningBar}
+                activeRedBar={ceRedBar}
+                currentLiveLtp={ceLiveLtp}
+                activePosition={activePosition}
+                closedTrades={closedTrades}
+                alerts={alerts}
+                isDark={isDark}
+              />
+            ) : (
+              <SingleOptionChart
+                key="PE"
+                side="PE"
+                timeframe={timeframe}
+                selectedStrikes={selectedStrikes}
+                candles={peBars}
+                runningBar={peRunningBar}
+                activeRedBar={peRedBar}
+                currentLiveLtp={peLiveLtp}
+                activePosition={activePosition}
+                closedTrades={closedTrades}
+                alerts={alerts}
+                isDark={isDark}
+              />
+            )
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">

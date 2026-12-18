@@ -1524,7 +1524,7 @@ export default function App() {
                       <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
                         <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
                           <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-400 text-slate-950">
-                            Active Leg
+                            Active Leg · {ap.side}
                           </span>
                           <span
                             className={`text-sm font-mono font-bold ${

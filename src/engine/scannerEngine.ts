@@ -1150,10 +1150,53 @@ export function runSimulationUpToStep(
 
     if (!selectedStrikes) continue;
 
-    if (bar.close < redBar1m.low || bar.low < redBar1m.low) {
+    // Opposite Red-Bar boundary invalidation on closed candle:
+    // never keep a CE active when Spot closes strictly below Red Bar Low, or PE active above Red Bar High
+    if (activePos && activePos.side === 'CE' && bar.close < redBar1m.low) {
+      const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
+      logTrade(
+        activePos,
+        bar.timeStr,
+        exitLtp,
+        activePos.remainingLots,
+        'Opposite Red Bar Low Breakdown Exit'
+      );
+      alerts.unshift({
+        id: `${bar.timeStr}-EXIT-CE-RBLOW`,
+        timeStr: bar.timeStr,
+        category: 'EXIT',
+        title: `Exit CE (Closed Below RB Low): ${activePos.symbol}`,
+        detail: `Spot closed at ${bar.close.toFixed(2)} < RB Low ${redBar1m.low.toFixed(2)}. Exited ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)}.`,
+        symbol: activePos.symbol,
+      });
+      activePos = null;
+      closedThisBar = true;
+    } else if (activePos && activePos.side === 'PE' && bar.close > redBar1m.high) {
+      const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
+      logTrade(
+        activePos,
+        bar.timeStr,
+        exitLtp,
+        activePos.remainingLots,
+        'Opposite Red Bar High Breakout Exit'
+      );
+      alerts.unshift({
+        id: `${bar.timeStr}-EXIT-PE-RBHIGH`,
+        timeStr: bar.timeStr,
+        category: 'EXIT',
+        title: `Exit PE (Closed Above RB High): ${activePos.symbol}`,
+        detail: `Spot closed at ${bar.close.toFixed(2)} > RB High ${redBar1m.high.toFixed(2)}. Exited ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)}.`,
+        symbol: activePos.symbol,
+      });
+      activePos = null;
+      closedThisBar = true;
+    }
+
+    // Closed-candle only tracking for prior Red Bar break (never unclosed wicks)
+    if (bar.close < redBar1m.low) {
       brokeLowPreviously = true;
     }
-    if (bar.close > redBar1m.high || bar.high > redBar1m.high) {
+    if (bar.close > redBar1m.high) {
       brokeHighPreviously = true;
     }
 
