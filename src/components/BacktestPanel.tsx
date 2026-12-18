@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import { Backtest1YearSummary } from '../engine/backtestEngine';
 import { StrategyParams } from '../engine/scannerEngine';
+import { LastFiveDaysPanel } from './LastFiveDaysPanel';
 
 interface BacktestPanelProps {
   params: StrategyParams;
@@ -20,6 +21,7 @@ function plainExitLabel(reason: string): string {
 }
 
 export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) => {
+  const [viewMode, setViewMode] = useState<'5d' | '1y'>('5d');
   const [summary1m, setSummary1m] = useState<Backtest1YearSummary | null>(null);
   const [summary5m, setSummary5m] = useState<Backtest1YearSummary | null>(null);
   const [timeframe, setTimeframe] = useState<'1m' | '5m'>('1m');
@@ -66,8 +68,10 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
   }, [params.lots, params.lotSize, params.maxRiskPts, params.enable2xFlip, useLastLotTsl, maxTrades]);
 
   useEffect(() => {
-    void loadBacktest();
-  }, [loadBacktest]);
+    if (viewMode === '1y') {
+      void loadBacktest();
+    }
+  }, [viewMode, loadBacktest]);
 
   const activeSummary = timeframe === '1m' ? summary1m ?? summary5m : summary5m ?? summary1m;
 
@@ -165,39 +169,88 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
     return { w, h, padL, padR, padT, padB, minV, maxV, zeroY: yFor(0), tslPath, fixedPath };
   }, [activeSummary]);
 
+  const viewSwitcher = (
+    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-2.5 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
+        <button
+          type="button"
+          onClick={() => setViewMode('5d')}
+          className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 text-xs font-semibold rounded transition-colors ${
+            viewMode === '5d'
+              ? 'bg-amber-500 text-slate-950 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          Last 5 Days (Charts + SL/Target)
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('1y')}
+          className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 text-xs font-semibold rounded transition-colors ${
+            viewMode === '1y'
+              ? 'bg-amber-500 text-slate-950 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          1-Year Statistical Report
+        </button>
+      </div>
+      <span className="text-xs text-slate-500 dark:text-slate-400">
+        {viewMode === '5d'
+          ? 'Day-by-day Spot + CE/PE Strike charts with 1m/5m Red Bar levels, SL, 1:1, T1 (1:2) & T2 (1:3).'
+          : '250-day aggregate equity curve, monthly breakdown, and full trade log.'}
+      </span>
+    </div>
+  );
+
+  if (viewMode === '5d') {
+    return (
+      <div className="space-y-4 sm:space-y-5">
+        {viewSwitcher}
+        <LastFiveDaysPanel params={params} isDark={isDark} />
+      </div>
+    );
+  }
+
   if (loading && !activeSummary) {
     return (
-      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-10 text-center space-y-2">
-        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Loading Full 1-Year 1-Minute &amp; 5-Minute Market History...
-        </p>
-        <p className="text-xs text-slate-600 dark:text-slate-400">
-          Testing {params.lots} lots ({params.lotSize} qty/lot), max ₹{params.maxRiskPts} loss per point, and up to {maxTrades === 0 ? 'unlimited' : maxTrades} trades per day.
-        </p>
+      <div className="space-y-4 sm:space-y-5">
+        {viewSwitcher}
+        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-10 text-center space-y-2">
+          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Loading Full 1-Year 1-Minute &amp; 5-Minute Market History...
+          </p>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Testing {params.lots} lots ({params.lotSize} qty/lot), max ₹{params.maxRiskPts} loss per point, and up to {maxTrades === 0 ? 'unlimited' : maxTrades} trades per day.
+          </p>
+        </div>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="bg-white dark:bg-[#111827] border border-rose-300 dark:border-rose-800/70 rounded-lg p-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">Could Not Load 1-Year History</p>
-          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">{error}</p>
+      <div className="space-y-4 sm:space-y-5">
+        {viewSwitcher}
+        <div className="bg-white dark:bg-[#111827] border border-rose-300 dark:border-rose-800/70 rounded-lg p-6 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">Could Not Load 1-Year History</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">{error}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadBacktest()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Try Again</span>
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadBacktest()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>Try Again</span>
-        </button>
       </div>
     );
   }
 
-  if (!activeSummary) return null;
+  if (!activeSummary) return viewSwitcher;
 
   const avgDailyInr =
     activeSummary.totalTradingDays > 0
@@ -211,6 +264,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
 
   return (
     <div className="space-y-4 sm:space-y-5">
+      {viewSwitcher}
       {/* Simple Header + 1-Min / 5-Min 1-Year Switcher */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">

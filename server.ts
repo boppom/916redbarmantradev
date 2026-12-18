@@ -4,7 +4,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { runOneYearBacktest } from './src/engine/backtestEngine';
-import { fetchOneYearHistoricalDatasets } from './src/engine/historicalFetcher';
+import {
+  fetchOneYearHistoricalDatasets,
+  fetchRecentTradingDays1m,
+} from './src/engine/historicalFetcher';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -667,6 +670,19 @@ async function startServer() {
       res.status(502).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to compute 1-year backtest',
+      });
+    }
+  });
+
+  app.get('/api/backtest-5d', async (req: Request, res: Response) => {
+    try {
+      const numDays = Math.max(1, Math.min(10, Number(req.query.days) || 5));
+      const days = await fetchRecentTradingDays1m(numDays);
+      res.json({ ok: true, days });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to fetch last 5 trading days',
       });
     }
   });
