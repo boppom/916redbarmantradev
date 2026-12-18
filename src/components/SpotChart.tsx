@@ -134,31 +134,70 @@ export const SpotChart: React.FC<SpotChartProps> = ({
     return arr;
   }, [minP, maxP]);
 
-  // SMA 30 & SMA 31 paths + cloud polygon
-  const { sma30Path, sma31Path, cloudPolygon } = useMemo(() => {
-    if (timeframe !== '1m' || activeBars.length < 2) {
-      return { sma30Path: '', sma31Path: '', cloudPolygon: '' };
-    }
-    const pts30: Array<[number, number]> = [];
-    const pts31: Array<[number, number]> = [];
+  // SMA 30 & SMA 31 trend-colored cloud segments (Green when SMA30 >= SMA31, Red when SMA30 < SMA31)
+  const cloudSegments = useMemo(() => {
+    if (timeframe !== '1m' || activeBars.length < 2) return [];
+    const pts: Array<{
+      x: number;
+      y30: number;
+      y31: number;
+      diff: number;
+    }> = [];
     activeBars.forEach((b, idx) => {
       if (b.sma30 !== null && b.sma31 !== null) {
-        const x = xCenter(idx);
-        pts30.push([x, yScale(b.sma30)]);
-        pts31.push([x, yScale(b.sma31)]);
+        pts.push({
+          x: xCenter(idx),
+          y30: yScale(b.sma30),
+          y31: yScale(b.sma31),
+          diff: b.sma30 - b.sma31,
+        });
       }
     });
-    if (pts30.length < 2) return { sma30Path: '', sma31Path: '', cloudPolygon: '' };
-    const toPath = (pts: Array<[number, number]>) =>
-      pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-    const polyPts = [...pts30, ...pts31.slice().reverse()]
-      .map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`)
-      .join(' ');
-    return {
-      sma30Path: toPath(pts30),
-      sma31Path: toPath(pts31),
-      cloudPolygon: polyPts,
-    };
+    if (pts.length < 2) return [];
+
+    const segments: Array<{
+      key: string;
+      polygon: string;
+      line30: string;
+      line31: string;
+      bullish: boolean;
+    }> = [];
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const crosses = (a.diff > 0 && b.diff < 0) || (a.diff < 0 && b.diff > 0);
+      if (crosses) {
+        const denom = Math.abs(a.diff) + Math.abs(b.diff) || 1;
+        const t = Math.abs(a.diff) / denom;
+        const xc = a.x + (b.x - a.x) * t;
+        const yc = a.y30 + (b.y30 - a.y30) * t;
+        segments.push({
+          key: `seg-${i}-a`,
+          polygon: `${a.x.toFixed(1)},${a.y30.toFixed(1)} ${xc.toFixed(1)},${yc.toFixed(1)} ${a.x.toFixed(1)},${a.y31.toFixed(1)}`,
+          line30: `M${a.x.toFixed(1)},${a.y30.toFixed(1)} L${xc.toFixed(1)},${yc.toFixed(1)}`,
+          line31: `M${a.x.toFixed(1)},${a.y31.toFixed(1)} L${xc.toFixed(1)},${yc.toFixed(1)}`,
+          bullish: a.diff >= 0,
+        });
+        segments.push({
+          key: `seg-${i}-b`,
+          polygon: `${xc.toFixed(1)},${yc.toFixed(1)} ${b.x.toFixed(1)},${b.y30.toFixed(1)} ${b.x.toFixed(1)},${b.y31.toFixed(1)}`,
+          line30: `M${xc.toFixed(1)},${yc.toFixed(1)} L${b.x.toFixed(1)},${b.y30.toFixed(1)}`,
+          line31: `M${xc.toFixed(1)},${yc.toFixed(1)} L${b.x.toFixed(1)},${b.y31.toFixed(1)}`,
+          bullish: b.diff >= 0,
+        });
+      } else {
+        const bullish = Math.abs(a.diff) > 0 ? a.diff >= 0 : b.diff >= 0;
+        segments.push({
+          key: `seg-${i}`,
+          polygon: `${a.x.toFixed(1)},${a.y30.toFixed(1)} ${b.x.toFixed(1)},${b.y30.toFixed(1)} ${b.x.toFixed(1)},${b.y31.toFixed(1)} ${a.x.toFixed(1)},${a.y31.toFixed(1)}`,
+          line30: `M${a.x.toFixed(1)},${a.y30.toFixed(1)} L${b.x.toFixed(1)},${b.y30.toFixed(1)}`,
+          line31: `M${a.x.toFixed(1)},${a.y31.toFixed(1)} L${b.x.toFixed(1)},${b.y31.toFixed(1)}`,
+          bullish,
+        });
+      }
+    }
+    return segments;
   }, [activeBars, timeframe, minP, maxP, totalSlots]);
 
   const hoveredBar = hoverIdx !== null && activeBars[hoverIdx] ? activeBars[hoverIdx] : activeBars[activeBars.length - 1];
@@ -205,9 +244,16 @@ export const SpotChart: React.FC<SpotChartProps> = ({
               <span>H <strong className="text-slate-900 dark:text-slate-100 font-medium">{hoveredBar.high.toFixed(1)}</strong></span>
               <span>L <strong className="text-slate-900 dark:text-slate-100 font-medium">{hoveredBar.low.toFixed(1)}</strong></span>
               <span>C <strong className={hoveredBar.close >= hoveredBar.open ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-rose-600 dark:text-rose-400 font-medium'}>{hoveredBar.close.toFixed(1)}</strong></span>
-              {hoveredBar.sma30 !== null && (
-                <span className="text-amber-700 dark:text-amber-300/90">
-                  SMA30/31 {hoveredBar.sma30.toFixed(1)}/{hoveredBar.sma31?.toFixed(1)}
+              {hoveredBar.sma30 !== null && hoveredBar.sma31 !== null && (
+                <span
+                  className={
+                    hoveredBar.sma30 >= hoveredBar.sma31
+                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                      : 'text-rose-700 dark:text-rose-400 font-medium'
+                  }
+                >
+                  SMA30/31 {hoveredBar.sma30.toFixed(1)}/{hoveredBar.sma31.toFixed(1)} (
+                  {hoveredBar.sma30 >= hoveredBar.sma31 ? 'Bull' : 'Bear'})
                 </span>
               )}
             </div>
@@ -354,12 +400,43 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </g>
           )}
 
-          {/* SMA 30 & 31 Trend-Hold Cloud */}
-          {timeframe === '1m' && cloudPolygon && (
+          {/* SMA 30 & 31 Trend-Hold Cloud (Green = Bullish SMA30>=31, Red = Bearish SMA30<31) */}
+          {timeframe === '1m' && cloudSegments.length > 0 && (
             <g>
-              <polygon points={cloudPolygon} fill="#0284c7" fillOpacity={isDark ? '0.16' : '0.12'} />
-              <path d={sma30Path} fill="none" stroke={targetColor} strokeWidth="1.35" strokeOpacity="0.85" />
-              <path d={sma31Path} fill="none" stroke="#6366f1" strokeWidth="1.15" strokeOpacity="0.75" />
+              {cloudSegments.map((seg) => {
+                const cloudFill = seg.bullish ? '#10b981' : '#f43f5e';
+                const line30Color = seg.bullish
+                  ? isDark
+                    ? '#34d399'
+                    : '#059669'
+                  : isDark
+                  ? '#fb7185'
+                  : '#e11d48';
+                const line31Color = seg.bullish ? '#10b981' : '#f43f5e';
+                return (
+                  <g key={seg.key}>
+                    <polygon
+                      points={seg.polygon}
+                      fill={cloudFill}
+                      fillOpacity={isDark ? '0.26' : '0.20'}
+                    />
+                    <path
+                      d={seg.line30}
+                      fill="none"
+                      stroke={line30Color}
+                      strokeWidth="1.5"
+                      strokeOpacity="0.92"
+                    />
+                    <path
+                      d={seg.line31}
+                      fill="none"
+                      stroke={line31Color}
+                      strokeWidth="1.15"
+                      strokeOpacity="0.78"
+                    />
+                  </g>
+                );
+              })}
             </g>
           )}
 
@@ -552,7 +629,12 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             <span aria-hidden="true">·</span>
             <span className="text-amber-700 dark:text-amber-300">Amber Box: First Red Bar</span>
             <span aria-hidden="true">·</span>
-            <span className="text-sky-700 dark:text-sky-300">Blue Ribbon: SMA-30/31</span>
+            <span>
+              SMA-30/31 Cloud:{' '}
+              <strong className="text-emerald-700 dark:text-emerald-400 font-medium">Green Bullish</strong>
+              {' / '}
+              <strong className="text-rose-600 dark:text-rose-400 font-medium">Red Bearish</strong>
+            </span>
           </div>
           <span className="font-mono tabular-nums text-slate-500">
             <span className="sm:hidden">Swipe chart ↔ · </span>Closed-Candle Only (Spot + Option)

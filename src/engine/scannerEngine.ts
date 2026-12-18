@@ -134,6 +134,7 @@ export interface LiveChainOverride {
   fyersRows?: LiveChainRow[] | null;
   todayDateIst?: string;
   expiryDateStr?: string | null;
+  lockedStrikes?: SelectedStrikes | null;
   recordedMinuteQuotes?: Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
   runningBar?: {
     timeStr: string;
@@ -989,17 +990,28 @@ export function runSimulationUpToStep(
           })[0];
         };
 
+        const lockedOverride = liveChainOverride?.lockedStrikes;
+        const canUseLockedOverride =
+          !params.customCeStrike &&
+          !params.customPeStrike &&
+          lockedOverride &&
+          lockedOverride.lockedAtTime === bar.timeStr &&
+          lockedOverride.ceSymbol.startsWith(params.expiryPrefix) &&
+          lockedOverride.peSymbol.startsWith(params.expiryPrefix);
+
         const bestCe = pickBest('CE');
         const bestPe = pickBest('PE');
-        selectedStrikes = {
-          ceSymbol: bestCe.ceSymbol,
-          ceStrike: bestCe.strike,
-          ceEntryScanLtp: bestCe.ceLtp,
-          peSymbol: bestPe.peSymbol,
-          peStrike: bestPe.strike,
-          peEntryScanLtp: bestPe.peLtp,
-          lockedAtTime: bar.timeStr,
-        };
+        selectedStrikes = canUseLockedOverride
+          ? lockedOverride
+          : {
+              ceSymbol: bestCe.ceSymbol,
+              ceStrike: bestCe.strike,
+              ceEntryScanLtp: bestCe.ceLtp,
+              peSymbol: bestPe.peSymbol,
+              peStrike: bestPe.strike,
+              peEntryScanLtp: bestPe.peLtp,
+              lockedAtTime: bar.timeStr,
+            };
         const isCustom = Boolean(params.customCeStrike || params.customPeStrike);
         alerts.unshift({
           id: `${bar.timeStr}-STRIKE-LOCK`,

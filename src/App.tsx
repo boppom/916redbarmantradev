@@ -27,6 +27,7 @@ import {
   LiveChainRow,
   OptionChainSourceType,
   RawBarTuple,
+  SelectedStrikes,
   StrategyParams,
   TOTAL_SESSION_BARS,
   runSimulationUpToStep,
@@ -148,12 +149,13 @@ export default function App() {
   });
 
   const getTradeLegKey = (t: ClosedTrade) =>
-    `${t.entryTime}-${t.side}-${t.exitReason.includes('Target 1') ? 'T1' : 'FINAL'}`;
+    `${t.tradeId}-${t.exitReason.includes('Target 1') ? 'T1' : 'FINAL'}`;
 
-  const dedupeFrozenTrades = (list: ClosedTrade[]): ClosedTrade[] => {
+  const dedupeFrozenTrades = (list: ClosedTrade[], maxTrades: number): ClosedTrade[] => {
     const seen = new Set<string>();
     const out: ClosedTrade[] = [];
     for (const t of list) {
+      if (maxTrades > 0 && t.tradeId > maxTrades) continue;
       const key = getTradeLegKey(t);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -162,17 +164,68 @@ export default function App() {
     return out;
   };
 
-  const [frozenLiveTradesByDate, setFrozenLiveTradesByDate] = useState<Record<string, ClosedTrade[]>>(() => {
+  interface FrozenJournalEntry {
+    configKey: string;
+    trades: ClosedTrade[];
+  }
+
+  const liveConfigKey = useMemo(
+    () =>
+      [
+        params.expiryPrefix,
+        params.lots,
+        params.lotSize,
+        params.maxRiskPts,
+        params.enable2xFlip ? '2x' : '1x',
+        params.enableLastLotTsl !== false ? 'tsl' : 'noTsl',
+        params.maxTradesPerDay ?? 2,
+        params.customCeStrike ?? '',
+        params.customPeStrike ?? '',
+      ].join('|'),
+    [
+      params.expiryPrefix,
+      params.lots,
+      params.lotSize,
+      params.maxRiskPts,
+      params.enable2xFlip,
+      params.enableLastLotTsl,
+      params.maxTradesPerDay,
+      params.customCeStrike,
+      params.customPeStrike,
+    ]
+  );
+
+  const [frozenLiveTradesByDate, setFrozenLiveTradesByDate] = useState<
+    Record<string, FrozenJournalEntry>
+  >(() => {
     if (typeof window === 'undefined') return {};
     try {
-      const raw = window.localStorage.getItem('nifty916-frozen-trades-v2');
+      const raw = window.localStorage.getItem('nifty916-frozen-trades-v3');
       if (!raw) return {};
-      const parsed = JSON.parse(raw) as Record<string, ClosedTrade[]>;
-      const cleaned: Record<string, ClosedTrade[]> = {};
-      for (const [date, list] of Object.entries(parsed)) {
-        if (Array.isArray(list)) cleaned[date] = dedupeFrozenTrades(list);
+      const parsed = JSON.parse(raw) as Record<string, FrozenJournalEntry>;
+      const cleaned: Record<string, FrozenJournalEntry> = {};
+      for (const [date, entry] of Object.entries(parsed)) {
+        if (entry && typeof entry.configKey === 'string' && Array.isArray(entry.trades)) {
+          const maxT = Number(entry.configKey.split('|')[6] ?? 2);
+          cleaned[date] = {
+            configKey: entry.configKey,
+            trades: dedupeFrozenTrades(entry.trades, Number.isFinite(maxT) ? maxT : 2),
+          };
+        }
       }
       return cleaned;
+    } catch {
+      return {};
+    }
+  });
+
+  const [lockedLiveStrikesByDate, setLockedLiveStrikesByDate] = useState<
+    Record<string, SelectedStrikes>
+  >(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem('nifty916-locked-strikes-v1');
+      return raw ? (JSON.parse(raw) as Record<string, SelectedStrikes>) : {};
     } catch {
       return {};
     }
@@ -209,7 +262,29 @@ export default function App() {
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `Feed error HTTP ${res.status}`);
       }
-      setLiveFeed(data);
+      setLiveFeed((prev) => {
+        // Guard against transient 5s upstream chain timeouts dropping NSE_LIVE/FYERS_LIVE back to ESTIMATED_BS for one poll
+        if (
+          prev &&
+          prev.todayDateIst === data.todayDateIst &&
+          prev.liveOptionChain &&
+          prev.liveOptionChain.length > 0 &&
+          (!data.liveOptionChain || data.liveOptionChain.length === 0) &&
+          data.optionChainSource === 'ESTIMATED_BS'
+        ) {
+          return {
+            ...data,
+            optionChainSource: prev.optionChainSource,
+            liveOptionChain: prev.liveOptionChain,
+            impliedIvPct: prev.impliedIvPct,
+            forwardBasis: prev.forwardBasis,
+            nseExpiryPrefix: data.nseExpiryPrefix ?? prev.nseExpiryPrefix,
+            nseExpiryDate: data.nseExpiryDate ?? prev.nseExpiryDate,
+            nseLotSize: data.nseLotSize ?? prev.nseLotSize,
+          };
+        }
+        return data;
+      });
       setLiveError(null);
       setScanCount((c) => c + 1);
       if (data.todayDateIst && data.lastClosedBarTime && data.liveOptionChain && data.liveOptionChain.length > 0) {
@@ -313,6 +388,7 @@ export default function App() {
           liveRows: liveFeed.liveOptionChain,
           todayDateIst: liveFeed.todayDateIst,
           expiryDateStr: liveFeed.nseExpiryDate,
+          lockedStrikes: lockedLiveStrikesByDate[liveFeed.todayDateIst] ?? null,
           recordedMinuteQuotes: recordedQuotesByDate[liveFeed.todayDateIst],
           runningBar: liveFeed.runningBar,
         }
@@ -323,7 +399,42 @@ export default function App() {
       indiaVix: 13.5,
       todayDateIst: '2026-12-15',
     });
-  }, [isUsingLiveBars, liveFeed, stepIndex, params, customBars, recordedQuotesByDate]);
+  }, [isUsingLiveBars, liveFeed, stepIndex, params, customBars, recordedQuotesByDate, lockedLiveStrikesByDate]);
+
+  // Lock today's First Red Bar CE/PE strikes once selected on live option chain so afternoon IV ticks never swap strikes
+  useEffect(() => {
+    if (!isUsingLiveBars || !liveFeed || !snapshot.selectedStrikes) return;
+    if (params.customCeStrike || params.customPeStrike) return;
+    if (snapshot.optionChainSource === 'ESTIMATED_BS') return;
+    const dateKey = liveFeed.todayDateIst;
+    const chosen = snapshot.selectedStrikes;
+    setLockedLiveStrikesByDate((prev) => {
+      const existing = prev[dateKey];
+      if (
+        existing &&
+        existing.lockedAtTime === chosen.lockedAtTime &&
+        existing.ceSymbol.startsWith(params.expiryPrefix) &&
+        existing.peSymbol.startsWith(params.expiryPrefix)
+      ) {
+        return prev;
+      }
+      const next = { [dateKey]: chosen };
+      try {
+        window.localStorage.setItem('nifty916-locked-strikes-v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, [
+    isUsingLiveBars,
+    liveFeed,
+    snapshot.selectedStrikes,
+    snapshot.optionChainSource,
+    params.customCeStrike,
+    params.customPeStrike,
+    params.expiryPrefix,
+  ]);
 
   useEffect(() => {
     if (snapshot.activePosition) {
@@ -333,15 +444,36 @@ export default function App() {
     }
   }, [snapshot.activePosition?.tradeId, snapshot.activePosition?.stopLoss]);
 
-  // Freeze closed live trades permanently on exit so subsequent live polls never alter closed trade records
+  // Freeze closed live trades by trade slot + active config so subsequent live polls never alter or duplicate exited trades
   useEffect(() => {
-    if (!isUsingLiveBars || !liveFeed || snapshot.closedTrades.length === 0) return;
+    if (!isUsingLiveBars || !liveFeed) return;
     const dateKey = liveFeed.todayDateIst;
+    const maxT = params.maxTradesPerDay ?? 2;
+
     setFrozenLiveTradesByDate((prev) => {
-      const existing = prev[dateKey] ?? [];
+      const currentEntry = prev[dateKey];
+      const configChanged = !currentEntry || currentEntry.configKey !== liveConfigKey;
+
+      if (configChanged) {
+        const seeded = dedupeFrozenTrades(snapshot.closedTrades, maxT);
+        if (seeded.length === 0 && !currentEntry) return prev;
+        const next: Record<string, FrozenJournalEntry> = {
+          [dateKey]: { configKey: liveConfigKey, trades: seeded },
+        };
+        try {
+          window.localStorage.setItem('nifty916-frozen-trades-v3', JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      }
+
+      if (snapshot.closedTrades.length === 0) return prev;
+      const existing = currentEntry.trades;
       const existingKeys = new Set(existing.map(getTradeLegKey));
       const newlyClosed: ClosedTrade[] = [];
       for (const t of snapshot.closedTrades) {
+        if (maxT > 0 && t.tradeId > maxT) continue;
         const key = getTradeLegKey(t);
         if (!existingKeys.has(key)) {
           existingKeys.add(key);
@@ -349,16 +481,18 @@ export default function App() {
         }
       }
       if (newlyClosed.length === 0) return prev;
-      const merged = [...existing, ...newlyClosed];
-      const next = { ...prev, [dateKey]: merged };
+      const merged = dedupeFrozenTrades([...existing, ...newlyClosed], maxT);
+      const next: Record<string, FrozenJournalEntry> = {
+        [dateKey]: { configKey: liveConfigKey, trades: merged },
+      };
       try {
-        window.localStorage.setItem('nifty916-frozen-trades-v2', JSON.stringify(next));
+        window.localStorage.setItem('nifty916-frozen-trades-v3', JSON.stringify(next));
       } catch {
         // ignore storage quota errors
       }
       return next;
     });
-  }, [isUsingLiveBars, liveFeed, snapshot.closedTrades]);
+  }, [isUsingLiveBars, liveFeed, snapshot.closedTrades, liveConfigKey, params.maxTradesPerDay]);
 
   // Trigger distinct sound & voice cues on replay step advance (play each alert id at most once per run)
   useEffect(() => {
@@ -560,11 +694,21 @@ export default function App() {
   const handleResetLiveJournal = () => {
     if (!liveFeed) return;
     const dateKey = liveFeed.todayDateIst;
+    setLockedLiveStrikesByDate((prev) => {
+      const next = { ...prev };
+      delete next[dateKey];
+      try {
+        window.localStorage.setItem('nifty916-locked-strikes-v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
     setFrozenLiveTradesByDate((prev) => {
       const next = { ...prev };
       delete next[dateKey];
       try {
-        window.localStorage.setItem('nifty916-frozen-trades-v2', JSON.stringify(next));
+        window.localStorage.setItem('nifty916-frozen-trades-v3', JSON.stringify(next));
       } catch {
         // ignore storage quota errors
       }
@@ -572,9 +716,13 @@ export default function App() {
     });
   };
 
+  const frozenEntryForToday =
+    isUsingLiveBars && liveFeed ? frozenLiveTradesByDate[liveFeed.todayDateIst] : undefined;
   const displayedClosedTrades =
     isUsingLiveBars && liveFeed
-      ? frozenLiveTradesByDate[liveFeed.todayDateIst] ?? snapshot.closedTrades
+      ? frozenEntryForToday && frozenEntryForToday.configKey === liveConfigKey
+        ? frozenEntryForToday.trades
+        : snapshot.closedTrades
       : snapshot.closedTrades;
   const displayedRealizedPnl =
     Math.round(displayedClosedTrades.reduce((acc, t) => acc + t.pnlInr, 0) * 100) / 100;
