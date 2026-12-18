@@ -59,11 +59,23 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
     setError(null);
     try {
       const res = await fetch('/api/backtest-5d?days=5');
-      const json = (await res.json()) as {
+      const rawText = await res.text();
+      let json: {
         ok: boolean;
         days?: RecentBacktestDayDto[];
         error?: string;
       };
+      try {
+        json = JSON.parse(rawText) as {
+          ok: boolean;
+          days?: RecentBacktestDayDto[];
+          error?: string;
+        };
+      } catch {
+        throw new Error(
+          `Server returned non-JSON response (HTTP ${res.status}): ${rawText.slice(0, 120)}`
+        );
+      }
       if (!res.ok || !json.ok || !json.days || json.days.length === 0) {
         throw new Error(json.error || `5-Day Backtest HTTP ${res.status}`);
       }

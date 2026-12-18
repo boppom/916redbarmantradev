@@ -1,4 +1,4 @@
-import { HistoricalDayInput, HistoricalIntradayBar } from './backtestEngine';
+import { HistoricalDayInput, HistoricalIntradayBar } from './backtestEngine.js';
 
 export interface OneYearHistoricalDatasets {
   days1m: HistoricalDayInput[];

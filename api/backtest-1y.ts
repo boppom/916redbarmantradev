@@ -1,5 +1,5 @@
-import { runOneYearBacktest } from '../src/engine/backtestEngine';
-import { fetchOneYearHistoricalDatasets } from '../src/engine/historicalFetcher';
+import { runOneYearBacktest } from '../src/engine/backtestEngine.js';
+import { fetchOneYearHistoricalDatasets } from '../src/engine/historicalFetcher.js';
 
 interface VercelReq {
   method?: string;

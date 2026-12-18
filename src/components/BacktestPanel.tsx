@@ -47,13 +47,27 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
         maxTradesPerDay: String(maxTrades),
       });
       const res = await fetch(`/api/backtest-1y?${qs.toString()}`);
-      const json = (await res.json()) as {
+      const rawText = await res.text();
+      let json: {
         ok: boolean;
         summary1m?: Backtest1YearSummary;
         summary5m?: Backtest1YearSummary;
         summary?: Backtest1YearSummary;
         error?: string;
       };
+      try {
+        json = JSON.parse(rawText) as {
+          ok: boolean;
+          summary1m?: Backtest1YearSummary;
+          summary5m?: Backtest1YearSummary;
+          summary?: Backtest1YearSummary;
+          error?: string;
+        };
+      } catch {
+        throw new Error(
+          `Server returned non-JSON response (HTTP ${res.status}): ${rawText.slice(0, 120)}`
+        );
+      }
       if (!res.ok || !json.ok || (!json.summary1m && !json.summary)) {
         throw new Error(json.error || `Backtest HTTP ${res.status}`);
       }
