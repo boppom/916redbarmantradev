@@ -308,7 +308,8 @@ function simulateSingleDay(
 
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
-    if (day.resolution === '1m-actual' && (bar.timeStr === '09:15' || i === 0)) continue;
+    // Never mark or trade based on the 1st opening candle (09:15) in either 1m or 5m
+    if (bar.timeStr === '09:15' || i === 0) continue;
 
     if (!locked) {
       if (bar.close < bar.open) {

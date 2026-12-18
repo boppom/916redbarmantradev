@@ -295,16 +295,24 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
             <span className="text-amber-700 dark:text-amber-300 font-medium">
               1m RB ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)} · M ₹
               {activeRedBar.mid.toFixed(1)} · L ₹{activeRedBar.low.toFixed(1)}
-              {timeframe === '5m' && fiveMinRedBar ? (
-                <span className="ml-2 text-sky-700 dark:text-cyan-300">
-                  | 5m RB ({fiveMinRedBar.barTime}): H ₹{fiveMinRedBar.high.toFixed(1)} · M ₹
-                  {fiveMinRedBar.mid.toFixed(1)} · L ₹{fiveMinRedBar.low.toFixed(1)}
-                </span>
+              {timeframe === '5m' ? (
+                fiveMinRedBar ? (
+                  <span className="ml-2 text-sky-700 dark:text-cyan-300">
+                    | 5m RB ({fiveMinRedBar.barTime}): H ₹{fiveMinRedBar.high.toFixed(1)} · M ₹
+                    {fiveMinRedBar.mid.toFixed(1)} · L ₹{fiveMinRedBar.low.toFixed(1)}
+                  </span>
+                ) : (
+                  <span className="ml-2 text-slate-500 dark:text-slate-400">
+                    | 5m RB: Scanning 09:20+...
+                  </span>
+                )
               ) : null}
             </span>
           ) : (
             <span className="text-slate-500 dark:text-slate-400">
-              1m Red Bar: Scanning 09:16+...
+              {timeframe === '5m'
+                ? '1m RB: Scanning 09:16+ · 5m RB: Scanning 09:20+...'
+                : '1m Red Bar: Scanning 09:16+...'}
             </span>
           )}
         </div>
@@ -631,13 +639,18 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
             {displayCandles.map((bar, idx) => {
               const cx = xCenter(idx);
               const isGreen = bar.close >= bar.open;
-              const isIgnored0915 = bar.timeStr === '09:15' && timeframe === '1m';
+              const isIgnored0915 = bar.timeStr === '09:15';
               const isLockedRedBar =
                 !isIgnored0915 &&
                 activeRedBar !== null &&
                 (timeframe === '1m'
                   ? activeRedBar.barTime === bar.timeStr
                   : toFiveMinBucket(activeRedBar.barTime) === bar.timeStr);
+              const isLocked5mRedBar =
+                !isIgnored0915 &&
+                timeframe === '5m' &&
+                fiveMinRedBar !== null &&
+                fiveMinRedBar.barTime === bar.timeStr;
               const isClosed = bar.isClosed !== false;
               const bodyTop = yScale(Math.max(bar.open, bar.close));
               const bodyBottom = yScale(Math.min(bar.open, bar.close));
@@ -690,6 +703,21 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                     />
                   )}
 
+                  {/* 5-Min First Red Bar (09:20+) Highlight Column */}
+                  {isLocked5mRedBar && (
+                    <rect
+                      x={cx - candleW / 2 - 5}
+                      y={wickTop - 6}
+                      width={candleW + 10}
+                      height={Math.max(12, wickBottom - wickTop + 12)}
+                      fill="none"
+                      stroke={isDark ? '#22d3ee' : '#0284c7'}
+                      strokeWidth="1.35"
+                      strokeDasharray="4 2"
+                      rx="2"
+                    />
+                  )}
+
                   <line
                     x1={cx}
                     y1={wickTop}
@@ -734,6 +762,20 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                       fontFamily="JetBrains Mono, monospace"
                     >
                       RED BAR
+                    </text>
+                  )}
+
+                  {isLocked5mRedBar && !isLockedRedBar && (
+                    <text
+                      x={cx}
+                      y={wickTop - 8}
+                      textAnchor="middle"
+                      fill={isDark ? '#22d3ee' : '#0284c7'}
+                      fontSize="9"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      5m RB
                     </text>
                   )}
 
@@ -992,7 +1034,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>09:15 (1m): Hatched</span>
+              <span>09:15 (1m &amp; 5m): Hatched / Ignored</span>
               <span aria-hidden="true">·</span>
               <span className="text-amber-700 dark:text-amber-300">
                 Amber Box: 1m First Red Bar Range (CE &amp; PE)

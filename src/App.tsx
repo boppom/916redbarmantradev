@@ -1432,7 +1432,7 @@ export default function App() {
                 <div className="mt-1.5 text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
                   {snapshot.redBar5m
                     ? `5m (${snapshot.redBar5m.barTime}): H ${snapshot.redBar5m.high.toFixed(0)} · M ${snapshot.redBar5m.mid.toFixed(0)} · L ${snapshot.redBar5m.low.toFixed(0)}`
-                    : '5m: Pending close'}
+                    : '5m: Scanning 09:20+ (09:15 ignored)'}
                 </div>
               </>
             ) : (

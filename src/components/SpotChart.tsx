@@ -572,13 +572,18 @@ export const SpotChart: React.FC<SpotChartProps> = ({
           {activeBars.map((bar, idx) => {
             const cx = xCenter(idx);
             const isGreen = bar.close >= bar.open;
-            const isIgnored0915 = bar.timeStr === '09:15' && timeframe === '1m';
+            const isIgnored0915 = bar.timeStr === '09:15';
             const isLockedBar =
               !isIgnored0915 &&
               activeRedBar !== null &&
               (timeframe === '1m'
                 ? activeRedBar.barTime === bar.timeStr
                 : toFiveMinBucket(activeRedBar.barTime) === bar.timeStr);
+            const isLocked5mBar =
+              !isIgnored0915 &&
+              timeframe === '5m' &&
+              redBar5m !== null &&
+              redBar5m.barTime === bar.timeStr;
 
             const bodyTop = yScale(Math.max(bar.open, bar.close));
             const bodyBottom = yScale(Math.min(bar.open, bar.close));
@@ -624,6 +629,21 @@ export const SpotChart: React.FC<SpotChartProps> = ({
                     fill="none"
                     stroke="#f59e0b"
                     strokeWidth="1.25"
+                    rx="2"
+                  />
+                )}
+
+                {/* Locked 5-Min Red Bar (09:20+) Highlight Column */}
+                {isLocked5mBar && (
+                  <rect
+                    x={cx - candleW / 2 - 5}
+                    y={yScale(bar.high) - 6}
+                    width={candleW + 10}
+                    height={Math.max(12, yScale(bar.low) - yScale(bar.high) + 12)}
+                    fill="none"
+                    stroke={isDark ? '#22d3ee' : '#0284c7'}
+                    strokeWidth="1.35"
+                    strokeDasharray="4 2"
                     rx="2"
                   />
                 )}
@@ -761,7 +781,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
         {/* Chart Legend */}
         <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 px-2 pt-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>09:15 (1m): Hatched</span>
+            <span>09:15 (1m &amp; 5m): Hatched / Ignored</span>
             <span aria-hidden="true">·</span>
             <span className="text-amber-700 dark:text-amber-300">
               Amber Box: 1m Red Bar Range
