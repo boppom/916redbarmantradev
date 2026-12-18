@@ -308,7 +308,7 @@ function simulateSingleDay(
 
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
-    if (bar.timeStr === '09:15' || i === 0) continue;
+    if (day.resolution === '1m-actual' && (bar.timeStr === '09:15' || i === 0)) continue;
 
     if (!locked) {
       if (bar.close < bar.open) {

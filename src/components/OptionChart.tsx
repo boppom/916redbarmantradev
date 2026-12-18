@@ -141,6 +141,9 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
     if (activeRedBar) {
       prices.push(activeRedBar.high, activeRedBar.low);
     }
+    if (timeframe === '5m' && fiveMinRedBar) {
+      prices.push(fiveMinRedBar.high, fiveMinRedBar.low);
+    }
     if (contractLevels) {
       prices.push(
         contractLevels.sl,
@@ -158,7 +161,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
       minP: Math.max(0, rawMin - span * 0.12),
       maxP: rawMax + span * 0.12,
     };
-  }, [displayCandles, activeRedBar, contractLevels]);
+  }, [displayCandles, activeRedBar, fiveMinRedBar, timeframe, contractLevels]);
 
   const yScale = (price: number) => {
     const ratio = (price - minP) / (maxP - minP || 1);
@@ -286,15 +289,18 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
           )}
         </div>
 
-        {/* Option First Red Bar Summary (always 1m Red Bar range, plus optional 5m reference) */}
+        {/* Option First Red Bar Summary (always 1m Red Bar range, plus 5m H/M/L on 5m Filter) */}
         <div className="text-[11px] font-mono tabular-nums">
           {activeRedBar ? (
             <span className="text-amber-700 dark:text-amber-300 font-medium">
-              1m Red Bar ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)} · M ₹
+              1m RB ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)} · M ₹
               {activeRedBar.mid.toFixed(1)} · L ₹{activeRedBar.low.toFixed(1)}
-              {timeframe === '5m' && fiveMinRedBar
-                ? ` · 5m (${fiveMinRedBar.barTime}): ₹${fiveMinRedBar.high.toFixed(1)}/${fiveMinRedBar.low.toFixed(1)}`
-                : ''}
+              {timeframe === '5m' && fiveMinRedBar ? (
+                <span className="ml-2 text-sky-700 dark:text-cyan-300">
+                  | 5m RB ({fiveMinRedBar.barTime}): H ₹{fiveMinRedBar.high.toFixed(1)} · M ₹
+                  {fiveMinRedBar.mid.toFixed(1)} · L ₹{fiveMinRedBar.low.toFixed(1)}
+                </span>
+              ) : null}
             </span>
           ) : (
             <span className="text-slate-500 dark:text-slate-400">
@@ -450,6 +456,77 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               </g>
             )}
 
+            {/* 5-Min Option Red Bar High / Mid / Low Markers on 5m Filter */}
+            {timeframe === '5m' && fiveMinRedBar && (() => {
+              const rb5HighColor = isDark ? '#22d3ee' : '#0284c7';
+              const rb5MidColor = isDark ? '#c084fc' : '#7c3aed';
+              const rb5LowColor = isDark ? '#fb923c' : '#ea580c';
+              const labelX = padLeft + plotW * 0.5;
+              return (
+                <g>
+                  <line
+                    x1={padLeft}
+                    y1={yScale(fiveMinRedBar.high)}
+                    x2={width - padRight}
+                    y2={yScale(fiveMinRedBar.high)}
+                    stroke={rb5HighColor}
+                    strokeWidth="1.15"
+                    strokeDasharray="7 4"
+                  />
+                  <text
+                    x={labelX}
+                    y={yScale(fiveMinRedBar.high) - 4}
+                    textAnchor="middle"
+                    fill={rb5HighColor}
+                    fontSize="9.5"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    5m RB HIGH ₹{fiveMinRedBar.high.toFixed(1)}
+                  </text>
+
+                  <line
+                    x1={padLeft}
+                    y1={yScale(fiveMinRedBar.mid)}
+                    x2={width - padRight}
+                    y2={yScale(fiveMinRedBar.mid)}
+                    stroke={rb5MidColor}
+                    strokeWidth="1"
+                    strokeDasharray="3 4"
+                  />
+                  <text
+                    x={labelX}
+                    y={yScale(fiveMinRedBar.mid) - 4}
+                    textAnchor="middle"
+                    fill={rb5MidColor}
+                    fontSize="9.5"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    5m MID ₹{fiveMinRedBar.mid.toFixed(1)}
+                  </text>
+
+                  <line
+                    x1={padLeft}
+                    y1={yScale(fiveMinRedBar.low)}
+                    x2={width - padRight}
+                    y2={yScale(fiveMinRedBar.low)}
+                    stroke={rb5LowColor}
+                    strokeWidth="1.15"
+                    strokeDasharray="7 4"
+                  />
+                  <text
+                    x={labelX}
+                    y={yScale(fiveMinRedBar.low) + 11}
+                    textAnchor="middle"
+                    fill={rb5LowColor}
+                    fontSize="9.5"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    5m RB LOW ₹{fiveMinRedBar.low.toFixed(1)}
+                  </text>
+                </g>
+              );
+            })()}
+
             {/* Entry / SL / 1:1 / T1 / T2 Lines */}
             {contractLevels && (
               <g>
@@ -556,6 +633,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               const isGreen = bar.close >= bar.open;
               const isIgnored0915 = bar.timeStr === '09:15' && timeframe === '1m';
               const isLockedRedBar =
+                !isIgnored0915 &&
                 activeRedBar !== null &&
                 (timeframe === '1m'
                   ? activeRedBar.barTime === bar.timeStr
@@ -914,7 +992,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>09:15 Bar: Hatched</span>
+              <span>09:15 (1m): Hatched</span>
               <span aria-hidden="true">·</span>
               <span className="text-amber-700 dark:text-amber-300">
                 Amber Box: 1m First Red Bar Range (CE &amp; PE)

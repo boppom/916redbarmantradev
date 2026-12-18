@@ -573,7 +573,7 @@ function findOptionRedBar(
   optCandles: OptionCandle[],
   timeframe: '1-MIN' | '5-MIN'
 ): RedBarReference | null {
-  const minTime = timeframe === '1-MIN' ? '09:16' : '09:20';
+  const minTime = timeframe === '1-MIN' ? '09:16' : '09:15';
   const match = optCandles.find(
     (b) => b.timeStr >= minTime && b.isClosed !== false && b.close < b.open
   );
@@ -880,11 +880,11 @@ export function runSimulationUpToStep(
     const bar = visibleSession[i];
     const isLatestClosedBar = isLiveFeed && i === visibleSession.length - 1;
 
-    // Check 5-min First Red Bar on closed 5-min bars >= 09:20
+    // Check 5-min First Red Bar on closed 5-min bars (including the 09:15 5-min candle)
     if (!redBar5m) {
       const fiveBars = buildFiveMinCandles(visibleSession.slice(0, i + 1));
       const candidate = fiveBars.find(
-        (fb) => fb.timeStr >= '09:20' && fb.isClosed && fb.close < fb.open
+        (fb) => fb.timeStr >= '09:15' && fb.isClosed && fb.close < fb.open
       );
       if (candidate) {
         redBar5m = {

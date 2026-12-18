@@ -140,6 +140,9 @@ export const SpotChart: React.FC<SpotChartProps> = ({
     if (activeRedBar) {
       prices.push(activeRedBar.high, activeRedBar.low);
     }
+    if (timeframe === '5m' && redBar5m) {
+      prices.push(redBar5m.high, redBar5m.low);
+    }
     if (prices.length === 0) return { minP: 25880, maxP: 26080 };
     const rawMin = Math.min(...prices);
     const rawMax = Math.max(...prices);
@@ -148,7 +151,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
       minP: rawMin - span * 0.09,
       maxP: rawMax + span * 0.09,
     };
-  }, [activeBars, activeRedBar]);
+  }, [activeBars, activeRedBar, redBar5m, timeframe]);
 
   const yScale = (price: number) => {
     const ratio = (price - minP) / (maxP - minP || 1);
@@ -447,6 +450,84 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </g>
           )}
 
+          {/* 5-Min First Red Bar High / Mid / Low Markers on 5m Filter (right-aligned so never overlaps 1m RB) */}
+          {timeframe === '5m' && redBar5m && (() => {
+            const rb5HighColor = isDark ? '#22d3ee' : '#0284c7';
+            const rb5MidColor = isDark ? '#c084fc' : '#7c3aed';
+            const rb5LowColor = isDark ? '#fb923c' : '#ea580c';
+            return (
+              <g>
+                <rect
+                  x={padLeft}
+                  y={yScale(redBar5m.high)}
+                  width={plotW}
+                  height={Math.max(2, yScale(redBar5m.low) - yScale(redBar5m.high))}
+                  fill="#0ea5e9"
+                  fillOpacity={isDark ? '0.04' : '0.05'}
+                />
+                <line
+                  x1={padLeft}
+                  y1={yScale(redBar5m.high)}
+                  x2={width - padRight}
+                  y2={yScale(redBar5m.high)}
+                  stroke={rb5HighColor}
+                  strokeWidth="1.2"
+                  strokeDasharray="7 4"
+                />
+                <text
+                  x={width - padRight - 6}
+                  y={yScale(redBar5m.high) - 5}
+                  textAnchor="end"
+                  fill={rb5HighColor}
+                  fontSize="10"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  5-MIN RB HIGH {redBar5m.high.toFixed(1)}
+                </text>
+
+                <line
+                  x1={padLeft}
+                  y1={yScale(redBar5m.mid)}
+                  x2={width - padRight}
+                  y2={yScale(redBar5m.mid)}
+                  stroke={rb5MidColor}
+                  strokeWidth="1.05"
+                  strokeDasharray="3 4"
+                />
+                <text
+                  x={width - padRight - 6}
+                  y={yScale(redBar5m.mid) - 4}
+                  textAnchor="end"
+                  fill={rb5MidColor}
+                  fontSize="10"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  5m MID {redBar5m.mid.toFixed(1)}
+                </text>
+
+                <line
+                  x1={padLeft}
+                  y1={yScale(redBar5m.low)}
+                  x2={width - padRight}
+                  y2={yScale(redBar5m.low)}
+                  stroke={rb5LowColor}
+                  strokeWidth="1.2"
+                  strokeDasharray="7 4"
+                />
+                <text
+                  x={width - padRight - 6}
+                  y={yScale(redBar5m.low) + 12}
+                  textAnchor="end"
+                  fill={rb5LowColor}
+                  fontSize="10"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  5-MIN RB LOW {redBar5m.low.toFixed(1)}
+                </text>
+              </g>
+            );
+          })()}
+
           {/* SMA 30 & 31 Trend-Hold Cloud on both 1m and 5m (Green = Bullish SMA30>=31, Red = Bearish SMA30<31) */}
           {cloudSegments.length > 0 && (
             <g>
@@ -493,6 +574,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             const isGreen = bar.close >= bar.open;
             const isIgnored0915 = bar.timeStr === '09:15' && timeframe === '1m';
             const isLockedBar =
+              !isIgnored0915 &&
               activeRedBar !== null &&
               (timeframe === '1m'
                 ? activeRedBar.barTime === bar.timeStr
@@ -679,12 +761,19 @@ export const SpotChart: React.FC<SpotChartProps> = ({
         {/* Chart Legend */}
         <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 px-2 pt-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>09:15 Bar: Hatched</span>
+            <span>09:15 (1m): Hatched</span>
             <span aria-hidden="true">·</span>
             <span className="text-amber-700 dark:text-amber-300">
               Amber Box: 1m Red Bar Range
-              {timeframe === '5m' && redBar5m ? ` (5m RB ${redBar5m.barTime}: ${redBar5m.high.toFixed(0)}/${redBar5m.low.toFixed(0)})` : ''}
             </span>
+            {timeframe === '5m' && redBar5m && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-sky-700 dark:text-cyan-300">
+                  5m RB ({redBar5m.barTime}): H {redBar5m.high.toFixed(0)} · M {redBar5m.mid.toFixed(0)} · L {redBar5m.low.toFixed(0)}
+                </span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>
               SMA-30/31 Cloud:{' '}
