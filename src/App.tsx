@@ -97,7 +97,7 @@ export default function App() {
   const [scanCount, setScanCount] = useState<number>(0);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('terminal');
-  const [chartTimeframe, setChartTimeframe] = useState<'1m' | '5m'>('1m');
+  const [chartTimeframe, setChartTimeframe] = useState<'1m' | '5m'>('5m');
   const [stepIndex, setStepIndex] = useState<number>(TOTAL_SESSION_BARS);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [customBars, setCustomBars] = useState<RawBarTuple[] | undefined>(undefined);

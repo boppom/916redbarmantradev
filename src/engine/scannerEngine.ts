@@ -20,6 +20,8 @@ export interface FiveMinCandle {
   close: number;
   volume: number;
   isClosed: boolean;
+  sma30: number;
+  sma31: number;
 }
 
 export interface RedBarReference {
@@ -527,14 +529,17 @@ function buildFiveMinCandles(sessionCandles: Candle[]): FiveMinCandle[] {
   }
   const result: FiveMinCandle[] = [];
   for (const [timeStr, bars] of buckets.entries()) {
+    const lastBar = bars[bars.length - 1];
     result.push({
       timeStr,
       open: bars[0].open,
       high: Math.max(...bars.map((b) => b.high)),
       low: Math.min(...bars.map((b) => b.low)),
-      close: bars[bars.length - 1].close,
+      close: lastBar.close,
       volume: bars.reduce((acc, b) => acc + b.volume, 0),
       isClosed: bars.length >= 5,
+      sma30: lastBar.sma30,
+      sma31: lastBar.sma31,
     });
   }
   return result;

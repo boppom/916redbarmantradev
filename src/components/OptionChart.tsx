@@ -36,12 +36,20 @@ interface SingleOptionChartProps {
   candles: OptionCandle[];
   runningBar?: OptionCandle | null;
   activeRedBar: RedBarReference | null;
+  fiveMinRedBar?: RedBarReference | null;
   currentLiveLtp?: number | null;
   activePosition: ActivePosition | null;
   closedTrades: ClosedTrade[];
   alerts: StrategyAlert[];
   isDark: boolean;
 }
+
+const toFiveMinBucket = (hhmm: string): string => {
+  const [hh, mm] = hhmm.split(':').map(Number);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return hhmm;
+  const bucketMin = Math.floor(mm / 5) * 5;
+  return `${String(hh).padStart(2, '0')}:${String(bucketMin).padStart(2, '0')}`;
+};
 
 const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
   side,
@@ -50,6 +58,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
   candles,
   runningBar = null,
   activeRedBar,
+  fiveMinRedBar = null,
   currentLiveLtp,
   activePosition,
   closedTrades,
@@ -59,14 +68,27 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const displayCandles = useMemo(() => {
-    if (
-      timeframe === '1m' &&
-      runningBar &&
-      !candles.some((b) => b.timeStr === runningBar.timeStr)
-    ) {
+    if (!runningBar) return candles;
+    if (timeframe === '1m') {
+      if (candles.some((b) => b.timeStr === runningBar.timeStr)) return candles;
       return [...candles, { ...runningBar, isClosed: false }];
     }
-    return candles;
+    const bucket = toFiveMinBucket(runningBar.timeStr);
+    const next = [...candles];
+    const idx = next.findIndex((b) => b.timeStr === bucket);
+    if (idx !== -1) {
+      const target = next[idx];
+      next[idx] = {
+        ...target,
+        high: Math.max(target.high, runningBar.high),
+        low: Math.min(target.low, runningBar.low),
+        close: runningBar.close,
+        isClosed: false,
+      };
+    } else {
+      next.push({ ...runningBar, timeStr: bucket, isClosed: false });
+    }
+    return next;
   }, [candles, timeframe, runningBar]);
 
   const contractSymbol = side === 'CE' ? selectedStrikes.ceSymbol : selectedStrikes.peSymbol;
@@ -168,16 +190,24 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
       : displayCandles[displayCandles.length - 1];
 
   const contractMarkers = useMemo(() => {
-    if (timeframe !== '1m') return [];
-    const map = new Map<string, StrategyAlert>();
+    const byBarKey = new Map<string, StrategyAlert[]>();
     for (const a of alerts) {
       if (a.symbol === contractSymbol) {
-        map.set(a.timeStr, a);
+        const key = timeframe === '1m' ? a.timeStr : toFiveMinBucket(a.timeStr);
+        const list = byBarKey.get(key) ?? [];
+        list.push(a);
+        byBarKey.set(key, list);
       }
     }
-    return displayCandles
-      .map((b, idx) => ({ bar: b, idx, alert: map.get(b.timeStr) }))
-      .filter((item) => Boolean(item.alert));
+    const markers: Array<{ bar: OptionCandle; idx: number; alert: StrategyAlert; slotIdx: number }> = [];
+    displayCandles.forEach((b, idx) => {
+      const list = byBarKey.get(b.timeStr);
+      if (!list) return;
+      list.forEach((alert, slotIdx) => {
+        markers.push({ bar: b, idx, alert, slotIdx });
+      });
+    });
+    return markers;
   }, [displayCandles, alerts, contractSymbol, timeframe]);
 
   const gridStroke = isDark ? '#1e293b' : '#e2e8f0';
@@ -256,16 +286,19 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
           )}
         </div>
 
-        {/* Option First Red Bar Summary */}
+        {/* Option First Red Bar Summary (always 1m Red Bar range, plus optional 5m reference) */}
         <div className="text-[11px] font-mono tabular-nums">
           {activeRedBar ? (
             <span className="text-amber-700 dark:text-amber-300 font-medium">
-              {timeframe} Red Bar ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)} · M ₹
+              1m Red Bar ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)} · M ₹
               {activeRedBar.mid.toFixed(1)} · L ₹{activeRedBar.low.toFixed(1)}
+              {timeframe === '5m' && fiveMinRedBar
+                ? ` · 5m (${fiveMinRedBar.barTime}): ₹${fiveMinRedBar.high.toFixed(1)}/${fiveMinRedBar.low.toFixed(1)}`
+                : ''}
             </span>
           ) : (
             <span className="text-slate-500 dark:text-slate-400">
-              {timeframe} Red Bar: Scanning {timeframe === '1m' ? '09:16+' : '09:20+'}...
+              1m Red Bar: Scanning 09:16+...
             </span>
           )}
         </div>
@@ -522,7 +555,11 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               const cx = xCenter(idx);
               const isGreen = bar.close >= bar.open;
               const isIgnored0915 = bar.timeStr === '09:15' && timeframe === '1m';
-              const isLockedRedBar = activeRedBar?.barTime === bar.timeStr;
+              const isLockedRedBar =
+                activeRedBar !== null &&
+                (timeframe === '1m'
+                  ? activeRedBar.barTime === bar.timeStr
+                  : toFiveMinBucket(activeRedBar.barTime) === bar.timeStr);
               const isClosed = bar.isClosed !== false;
               const bodyTop = yScale(Math.max(bar.open, bar.close));
               const bodyBottom = yScale(Math.min(bar.open, bar.close));
@@ -536,7 +573,9 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                 ? color
                 : 'transparent';
               const isLockedTime =
-                timeframe === '1m' && bar.timeStr === selectedStrikes.lockedAtTime;
+                timeframe === '1m'
+                  ? bar.timeStr === selectedStrikes.lockedAtTime
+                  : bar.timeStr === toFiveMinBucket(selectedStrikes.lockedAtTime);
 
               return (
                 <g
@@ -650,7 +689,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
             })}
 
             {/* Trade Event Markers on Option Chart */}
-            {contractMarkers.map(({ bar, idx, alert }) => {
+            {contractMarkers.map(({ bar, idx, alert, slotIdx }) => {
               if (!alert) return null;
               const cx = xCenter(idx);
               const isExit = alert.category === 'EXIT';
@@ -672,10 +711,13 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                 : isExit
                 ? 'EXIT'
                 : 'BUY';
-              const yPos = isExit ? yScale(bar.low) + 14 : yScale(bar.high) - 10;
+              const stackOffset = slotIdx * 10;
+              const yPos = isExit
+                ? yScale(bar.low) + 14 + stackOffset
+                : yScale(bar.high) - 10 - stackOffset;
 
               return (
-                <g key={alert.id}>
+                <g key={`${alert.id}-${slotIdx}`}>
                   <circle
                     cx={cx}
                     cy={isExit ? yScale(bar.low) + 4 : yScale(bar.high) - 4}
@@ -736,12 +778,13 @@ export const OptionChart: React.FC<OptionChartProps> = ({
   isDark,
 }) => {
   const [viewMode, setViewMode] = useState<'BOTH' | 'CE' | 'PE'>('BOTH');
-  const [timeframe, setTimeframe] = useState<'1m' | '5m'>('1m');
+  const [timeframe, setTimeframe] = useState<'1m' | '5m'>('5m');
 
   const ceBars = timeframe === '1m' ? ceCandles : ceFiveMinCandles;
   const peBars = timeframe === '1m' ? peCandles : peFiveMinCandles;
-  const ceRedBar = timeframe === '1m' ? ceRedBar1m : ceRedBar5m;
-  const peRedBar = timeframe === '1m' ? peRedBar1m : peRedBar5m;
+  // Always display the 1m Red Bar range on both 1m and 5m Filter for clear observation
+  const ceRedBar = ceRedBar1m;
+  const peRedBar = peRedBar1m;
 
   return (
     <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
@@ -752,24 +795,15 @@ export const OptionChart: React.FC<OptionChartProps> = ({
             Options Premium Charts (Below ₹40)
           </span>
           <span className="text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
-            {timeframe === '1m' ? '1-Minute Closed Candles' : '5-Minute Confirmation Bars'}
+            {timeframe === '5m'
+              ? '5m Observation (with 1m Red Bar Range) · Entry on 1m'
+              : '1-Minute Closed Candles (Entry Execution)'}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {/* 1m / 5m Timeframe Filter */}
+          {/* 5m Observation / 1m Entry Timeframe Filter */}
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md flex-1 sm:flex-initial">
-            <button
-              type="button"
-              onClick={() => setTimeframe('1m')}
-              className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                timeframe === '1m'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              1m Primary
-            </button>
             <button
               type="button"
               onClick={() => setTimeframe('5m')}
@@ -780,6 +814,17 @@ export const OptionChart: React.FC<OptionChartProps> = ({
               }`}
             >
               5m Filter
+            </button>
+            <button
+              type="button"
+              onClick={() => setTimeframe('1m')}
+              className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                timeframe === '1m'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              1m Entry
             </button>
           </div>
 
@@ -841,6 +886,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
                 candles={ceBars}
                 runningBar={ceRunningBar}
                 activeRedBar={ceRedBar}
+                fiveMinRedBar={ceRedBar5m}
                 currentLiveLtp={ceLiveLtp}
                 activePosition={activePosition}
                 closedTrades={closedTrades}
@@ -856,6 +902,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
                 candles={peBars}
                 runningBar={peRunningBar}
                 activeRedBar={peRedBar}
+                fiveMinRedBar={peRedBar5m}
                 currentLiveLtp={peLiveLtp}
                 activePosition={activePosition}
                 closedTrades={closedTrades}
@@ -870,10 +917,10 @@ export const OptionChart: React.FC<OptionChartProps> = ({
               <span>09:15 Bar: Hatched</span>
               <span aria-hidden="true">·</span>
               <span className="text-amber-700 dark:text-amber-300">
-                Amber Box: {timeframe} First Red Bar (CE &amp; PE)
+                Amber Box: 1m First Red Bar Range (CE &amp; PE)
               </span>
               <span aria-hidden="true">·</span>
-              <span>Entry/Confirm: Closed Candle Only (Spot + Option)</span>
+              <span>Observe 5m · Entry 1m Closed Candle (Spot + Option)</span>
             </div>
             <span className="font-mono tabular-nums text-slate-500">
               <span className="sm:hidden">Swipe chart ↔ · </span>Tap candle for prices

@@ -49,6 +49,13 @@ export const SpotChart: React.FC<SpotChartProps> = ({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
+  const toFiveMinBucket = (hhmm: string): string => {
+    const [hh, mm] = hhmm.split(':').map(Number);
+    if (!Number.isFinite(hh) || !Number.isFinite(mm)) return hhmm;
+    const bucketMin = Math.floor(mm / 5) * 5;
+    return `${String(hh).padStart(2, '0')}:${String(bucketMin).padStart(2, '0')}`;
+  };
+
   const activeBars = useMemo(() => {
     if (timeframe === '1m') {
       const base = candles1m.map((c) => ({
@@ -78,20 +85,50 @@ export const SpotChart: React.FC<SpotChartProps> = ({
       }
       return base;
     }
-    return candles5m.map((c) => ({
+
+    const base5m = candles5m.map((c) => ({
       timeStr: c.timeStr,
       open: c.open,
       high: c.high,
       low: c.low,
       close: c.close,
       volume: c.volume,
-      sma30: null as number | null,
-      sma31: null as number | null,
+      sma30: c.sma30 as number | null,
+      sma31: c.sma31 as number | null,
       isClosed: c.isClosed,
     }));
+    if (runningBar) {
+      const bucket = toFiveMinBucket(runningBar.timeStr);
+      const existingIdx = base5m.findIndex((b) => b.timeStr === bucket);
+      const lastSma = base5m[base5m.length - 1];
+      if (existingIdx !== -1) {
+        const target = base5m[existingIdx];
+        base5m[existingIdx] = {
+          ...target,
+          high: Math.max(target.high, runningBar.high),
+          low: Math.min(target.low, runningBar.low),
+          close: runningBar.close,
+          isClosed: false,
+        };
+      } else {
+        base5m.push({
+          timeStr: bucket,
+          open: runningBar.open,
+          high: runningBar.high,
+          low: runningBar.low,
+          close: runningBar.close,
+          volume: 0,
+          sma30: lastSma?.sma30 ?? null,
+          sma31: lastSma?.sma31 ?? null,
+          isClosed: false,
+        });
+      }
+    }
+    return base5m;
   }, [candles1m, candles5m, timeframe, runningBar]);
 
-  const activeRedBar = timeframe === '1m' ? redBar1m : redBar5m;
+  // Always show the 1m First Red Bar range (even on 5m Filter) since entries & sweeps follow the 1m Red Bar
+  const activeRedBar = redBar1m;
 
   const { minP, maxP } = useMemo(() => {
     const prices: number[] = [];
@@ -134,9 +171,9 @@ export const SpotChart: React.FC<SpotChartProps> = ({
     return arr;
   }, [minP, maxP]);
 
-  // SMA 30 & SMA 31 trend-colored cloud segments (Green when SMA30 >= SMA31, Red when SMA30 < SMA31)
+  // SMA 30 & SMA 31 trend-colored cloud segments on both 1m and 5m (Green when SMA30 >= SMA31, Red when SMA30 < SMA31)
   const cloudSegments = useMemo(() => {
-    if (timeframe !== '1m' || activeBars.length < 2) return [];
+    if (activeBars.length < 2) return [];
     const pts: Array<{
       x: number;
       y30: number;
@@ -203,16 +240,24 @@ export const SpotChart: React.FC<SpotChartProps> = ({
   const hoveredBar = hoverIdx !== null && activeBars[hoverIdx] ? activeBars[hoverIdx] : activeBars[activeBars.length - 1];
 
   const signalMarkers = useMemo(() => {
-    if (timeframe !== '1m') return [];
-    const map = new Map<string, StrategyAlert>();
+    const byBarKey = new Map<string, StrategyAlert[]>();
     for (const a of alerts) {
       if (a.category === 'SIGNAL' || a.category === 'SWEEP' || a.category === 'TARGET') {
-        map.set(a.timeStr, a);
+        const key = timeframe === '1m' ? a.timeStr : toFiveMinBucket(a.timeStr);
+        const list = byBarKey.get(key) ?? [];
+        list.push(a);
+        byBarKey.set(key, list);
       }
     }
-    return activeBars
-      .map((b, idx) => ({ bar: b, idx, alert: map.get(b.timeStr) }))
-      .filter((item) => Boolean(item.alert));
+    const markers: Array<{ bar: (typeof activeBars)[number]; idx: number; alert: StrategyAlert; slotIdx: number }> = [];
+    activeBars.forEach((b, idx) => {
+      const list = byBarKey.get(b.timeStr);
+      if (!list) return;
+      list.forEach((alert, slotIdx) => {
+        markers.push({ bar: b, idx, alert, slotIdx });
+      });
+    });
+    return markers;
   }, [activeBars, alerts, timeframe]);
 
   const gridStroke = isDark ? '#1e293b' : '#e2e8f0';
@@ -233,7 +278,9 @@ export const SpotChart: React.FC<SpotChartProps> = ({
               NSE:NIFTY50-INDEX
             </span>
             <span className="ml-2 text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
-              {timeframe === '1m' ? '1-Minute Closed Candles' : '5-Minute Confirmation Bars'}
+              {timeframe === '5m'
+                ? '5m Observation (SMA-30/31 + 1m Red Bar) · Entry on 1m'
+                : '1-Minute Closed Candles (Entry Execution)'}
             </span>
           </div>
 
@@ -263,17 +310,6 @@ export const SpotChart: React.FC<SpotChartProps> = ({
         <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
           <button
             type="button"
-            onClick={() => onTimeframeChange('1m')}
-            className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-              timeframe === '1m'
-                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            1m Primary
-          </button>
-          <button
-            type="button"
             onClick={() => onTimeframeChange('5m')}
             className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               timeframe === '5m'
@@ -282,6 +318,17 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             }`}
           >
             5m Filter
+          </button>
+          <button
+            type="button"
+            onClick={() => onTimeframeChange('1m')}
+            className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+              timeframe === '1m'
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            1m Entry
           </button>
         </div>
       </div>
@@ -400,8 +447,8 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </g>
           )}
 
-          {/* SMA 30 & 31 Trend-Hold Cloud (Green = Bullish SMA30>=31, Red = Bearish SMA30<31) */}
-          {timeframe === '1m' && cloudSegments.length > 0 && (
+          {/* SMA 30 & 31 Trend-Hold Cloud on both 1m and 5m (Green = Bullish SMA30>=31, Red = Bearish SMA30<31) */}
+          {cloudSegments.length > 0 && (
             <g>
               {cloudSegments.map((seg) => {
                 const cloudFill = seg.bullish ? '#10b981' : '#f43f5e';
@@ -445,7 +492,11 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             const cx = xCenter(idx);
             const isGreen = bar.close >= bar.open;
             const isIgnored0915 = bar.timeStr === '09:15' && timeframe === '1m';
-            const isLockedBar = activeRedBar?.barTime === bar.timeStr;
+            const isLockedBar =
+              activeRedBar !== null &&
+              (timeframe === '1m'
+                ? activeRedBar.barTime === bar.timeStr
+                : toFiveMinBucket(activeRedBar.barTime) === bar.timeStr);
 
             const bodyTop = yScale(Math.max(bar.open, bar.close));
             const bodyBottom = yScale(Math.min(bar.open, bar.close));
@@ -563,14 +614,17 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             );
           })}
 
-          {/* Strategy Signal Markers */}
-          {signalMarkers.map(({ bar, idx, alert }) => {
+          {/* Strategy Signal Markers (mapped to 1m bars or containing 5m bucket) */}
+          {signalMarkers.map(({ bar, idx, alert, slotIdx }) => {
             if (!alert) return null;
             const cx = xCenter(idx);
             const isSweep = alert.category === 'SWEEP';
             const isTarget = alert.category === 'TARGET';
             const isPe = alert.symbol?.endsWith('PE');
-            const y = isPe ? yScale(bar.low) + 16 : yScale(bar.high) - 12;
+            const stackOffset = slotIdx * 11;
+            const y = isPe
+              ? yScale(bar.low) + 16 + stackOffset
+              : yScale(bar.high) - 12 - stackOffset;
             const label = isSweep
               ? 'SWEEP FLIP'
               : isTarget
@@ -589,7 +643,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
               : highColor;
 
             return (
-              <g key={alert.id}>
+              <g key={`${alert.id}-${slotIdx}`}>
                 <circle cx={cx} cy={isPe ? yScale(bar.low) + 4 : yScale(bar.high) - 4} r="3" fill={color} />
                 <text
                   x={cx}
@@ -627,7 +681,10 @@ export const SpotChart: React.FC<SpotChartProps> = ({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span>09:15 Bar: Hatched</span>
             <span aria-hidden="true">·</span>
-            <span className="text-amber-700 dark:text-amber-300">Amber Box: First Red Bar</span>
+            <span className="text-amber-700 dark:text-amber-300">
+              Amber Box: 1m Red Bar Range
+              {timeframe === '5m' && redBar5m ? ` (5m RB ${redBar5m.barTime}: ${redBar5m.high.toFixed(0)}/${redBar5m.low.toFixed(0)})` : ''}
+            </span>
             <span aria-hidden="true">·</span>
             <span>
               SMA-30/31 Cloud:{' '}
@@ -637,7 +694,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </span>
           </div>
           <span className="font-mono tabular-nums text-slate-500">
-            <span className="sm:hidden">Swipe chart ↔ · </span>Closed-Candle Only (Spot + Option)
+            <span className="sm:hidden">Swipe chart ↔ · </span>Observe 5m · Entry 1m Closed Candle
           </span>
         </div>
       </div>

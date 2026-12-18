@@ -210,7 +210,7 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
                   <strong className="text-slate-900 dark:text-slate-200">Run to 09:45:</strong> Fast-forwards the entire morning session to 09:45 IST to inspect the complete chart and `trial_trades.csv` journal.
                 </li>
                 <li>
-                  <strong className="text-slate-900 dark:text-slate-200">1m Primary / 5m Filter (Chart Toggle):</strong> Switches the chart between the 1-minute entry chart (with SMA-30/31 cloud) and the 5-minute First Red Bar confirmation chart (ignoring 09:15–09:20).
+                  <strong className="text-slate-900 dark:text-slate-200">5m Filter / 1m Entry (Chart Toggle):</strong> Observes 5-minute candles with the SMA-30/31 trend cloud and 1-minute First Red Bar range overlaid, while switching to 1m Entry shows the exact 1-minute execution candles.
                 </li>
               </ul>
             </div>
