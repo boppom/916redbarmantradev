@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import { ClosedTrade, generateTradesCsv } from '../engine/scannerEngine';
+import { formatBrokerStrikeLabel } from '../utils/marketTime';
 
 interface TradeJournalPanelProps {
   trades: ClosedTrade[];
@@ -129,8 +130,11 @@ export const TradeJournalPanel: React.FC<TradeJournalPanelProps> = ({
                           {t.side} BUY
                         </span>
                       </div>
-                      <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate mt-0.5">
-                        {t.symbol}
+                      <div className="font-semibold text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                        {formatBrokerStrikeLabel(t.symbol)}
+                        <span className="ml-1.5 font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                          {t.symbol}
+                        </span>
                       </div>
                     </div>
 
@@ -200,7 +204,10 @@ export const TradeJournalPanel: React.FC<TradeJournalPanelProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-900 dark:text-slate-100 font-medium">{t.symbol}</td>
+                      <td className="py-2.5 px-3 text-slate-900 dark:text-slate-100 font-medium whitespace-nowrap">
+                        <div className="font-sans font-semibold">{formatBrokerStrikeLabel(t.symbol)}</div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">{t.symbol}</div>
+                      </td>
                       <td className={`py-2.5 px-3 font-medium ${t.side === 'CE' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
                         {t.side} BUY
                       </td>

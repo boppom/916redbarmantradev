@@ -1,3 +1,5 @@
+import { formatBrokerStrikeLabel } from '../utils/marketTime';
+
 export interface Candle {
   idx: number;
   timeStr: string;
@@ -46,6 +48,13 @@ export interface OptionChainRow {
   isLockedPe: boolean;
 }
 
+export interface LockCandidateSnapshot {
+  symbol: string;
+  strike: number;
+  ltp: number;
+  selected: boolean;
+}
+
 export interface SelectedStrikes {
   ceSymbol: string;
   ceStrike: number;
@@ -54,6 +63,8 @@ export interface SelectedStrikes {
   peStrike: number;
   peEntryScanLtp: number;
   lockedAtTime: string;
+  ceCandidates?: LockCandidateSnapshot[];
+  peCandidates?: LockCandidateSnapshot[];
 }
 
 export interface ActivePosition {
@@ -105,6 +116,7 @@ export interface StrategyAlert {
   title: string;
   detail: string;
   symbol?: string;
+  secondarySymbol?: string;
   entryPrice?: number;
   stopLoss?: number;
   target1?: number;
@@ -127,6 +139,8 @@ export type FyersChainRow = LiveChainRow;
 
 export type OptionChainSourceType = 'FYERS_LIVE' | 'NSE_LIVE' | 'ESTIMATED_BS';
 
+export type RealOptionOhlcTuple = [number, number, number, number]; // [open, high, low, close]
+
 export interface LiveChainOverride {
   indiaVix?: number | null;
   impliedIvPct?: number | null;
@@ -138,6 +152,8 @@ export interface LiveChainOverride {
   expiryDateStr?: string | null;
   lockedStrikes?: SelectedStrikes | null;
   recordedMinuteQuotes?: Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
+  /** Real exchange-traded 1-minute OHLC option candles indexed by contract symbol -> HH:MM -> [open, high, low, close] */
+  realOptionCandles?: Record<string, Record<string, RealOptionOhlcTuple>> | null;
   runningBar?: {
     timeStr: string;
     open: number;
@@ -183,6 +199,7 @@ export interface SimulationSnapshot {
   selectedStrikes: SelectedStrikes | null;
   optionChain: OptionChainRow[];
   optionChainSource: OptionChainSourceType;
+  realFnoOptionData?: boolean;
   indiaVixUsed: number;
   impliedIvUsed: number;
   remainingDteDays: number;
@@ -729,6 +746,19 @@ export function runSimulationUpToStep(
     return side === 'CE' ? match.ceLtp : match.peLtp;
   };
 
+  const realOptionCandles = liveChainOverride?.realOptionCandles ?? null;
+  const getRealOptTuple = (sym: string, timeStr: string): RealOptionOhlcTuple | null => {
+    const symMap = realOptionCandles?.[sym];
+    if (!symMap) return null;
+    if (symMap[timeStr]) return symMap[timeStr];
+    // For illiquid minutes with no trades, carry forward the closest earlier traded candle
+    let latestKey = '';
+    for (const k of Object.keys(symMap)) {
+      if (k <= timeStr && k > latestKey) latestKey = k;
+    }
+    return latestKey ? symMap[latestKey] : null;
+  };
+
   const recordedQuotes = liveChainOverride?.recordedMinuteQuotes;
   const getOptLtp = (
     sym: string,
@@ -741,6 +771,10 @@ export function runSimulationUpToStep(
     if (preferLiveTick && useLiveChain) {
       const liveLtp = getLiveChainQuote(strike, side);
       if (liveLtp !== null && liveLtp > 0) return liveLtp;
+    }
+    const realTuple = getRealOptTuple(sym, timeStr);
+    if (realTuple && realTuple[3] > 0) {
+      return round2(realTuple[3]);
     }
     const recorded = recordedQuotes?.[timeStr]?.[strike];
     if (recorded) {
@@ -758,6 +792,15 @@ export function runSimulationUpToStep(
     sym: string,
     bar: Candle
   ): { open: number; high: number; low: number; close: number } => {
+    const realTuple = getRealOptTuple(sym, bar.timeStr);
+    if (realTuple && realTuple[3] > 0) {
+      return {
+        open: round2(realTuple[0]),
+        high: round2(realTuple[1]),
+        low: round2(realTuple[2]),
+        close: round2(realTuple[3]),
+      };
+    }
     const { strike, side } = parseStrikeFromSymbol(sym, params.expiryPrefix);
     const open = getCalibratedGreeks(bar.open, strike, side, bar.timeStr).price;
     let close = getCalibratedGreeks(bar.close, strike, side, bar.timeStr).price;
@@ -938,8 +981,8 @@ export function runSimulationUpToStep(
           detail: `High ${redBar1m.high.toFixed(2)} · Mid ${redBar1m.mid.toFixed(2)} · Low ${redBar1m.low.toFixed(2)}`,
         });
 
-        // Build chain at First Red Bar close (calibrated to live NSE forward basis & strike IV skew)
-        const chain = buildOptionChain(
+        // Build chain at First Red Bar close (prefer real NSE F&O prices at bar.timeStr whenever available)
+        const baseChain = buildOptionChain(
           bar.close,
           params.expiryPrefix,
           null,
@@ -951,20 +994,31 @@ export function runSimulationUpToStep(
           getCalibratedGreeks,
           expiryDateStr
         );
+        const chain = baseChain.map((row) => {
+          const ceReal = getRealOptTuple(row.ceSymbol, bar.timeStr);
+          const peReal = getRealOptTuple(row.peSymbol, bar.timeStr);
+          return {
+            ...row,
+            ceLtp: ceReal && ceReal[3] > 0 ? round2(ceReal[3]) : row.ceLtp,
+            peLtp: peReal && peReal[3] > 0 ? round2(peReal[3]) : row.peLtp,
+          };
+        });
         const pickBest = (type: 'CE' | 'PE') => {
           const customStrike = type === 'CE' ? params.customCeStrike : params.customPeStrike;
           if (typeof customStrike === 'number' && customStrike > 0) {
             const customRow = chain.find((r) => r.strike === customStrike);
             if (customRow) return customRow;
             const sym = `${params.expiryPrefix}${customStrike}${type}`;
+            const realAtBar = getRealOptTuple(sym, bar.timeStr);
             const calGreeks = getCalibratedGreeks(bar.close, customStrike, type, bar.timeStr);
+            const realPrice = realAtBar && realAtBar[3] > 0 ? round2(realAtBar[3]) : calGreeks.price;
             return {
               strike: customStrike,
               ceSymbol: sym,
-              ceLtp: calGreeks.price,
+              ceLtp: realPrice,
               ceDelta: calGreeks.delta,
               peSymbol: sym,
-              peLtp: calGreeks.price,
+              peLtp: realPrice,
               peDelta: calGreeks.delta,
               isLockedCe: false,
               isLockedPe: false,
@@ -1006,6 +1060,44 @@ export function runSimulationUpToStep(
 
         const bestCe = pickBest('CE');
         const bestPe = pickBest('PE');
+        const ceCandidates: LockCandidateSnapshot[] | undefined = canUseLockedOverride
+          ? lockedOverride.ceCandidates
+          : [...chain]
+              .filter((r) => r.ceLtp > 0)
+              .sort((a, b) => a.strike - b.strike)
+              .reduce<LockCandidateSnapshot[]>((acc, r, _, arr) => {
+                const idx = arr.findIndex((x) => x.strike === bestCe.strike);
+                const pos = arr.indexOf(r);
+                if (idx !== -1 && pos >= idx - 1 && pos <= idx + 1) {
+                  acc.push({
+                    symbol: r.ceSymbol,
+                    strike: r.strike,
+                    ltp: r.ceLtp,
+                    selected: r.strike === bestCe.strike,
+                  });
+                }
+                return acc;
+              }, []);
+
+        const peCandidates: LockCandidateSnapshot[] | undefined = canUseLockedOverride
+          ? lockedOverride.peCandidates
+          : [...chain]
+              .filter((r) => r.peLtp > 0)
+              .sort((a, b) => a.strike - b.strike)
+              .reduce<LockCandidateSnapshot[]>((acc, r, _, arr) => {
+                const idx = arr.findIndex((x) => x.strike === bestPe.strike);
+                const pos = arr.indexOf(r);
+                if (idx !== -1 && pos >= idx - 1 && pos <= idx + 1) {
+                  acc.push({
+                    symbol: r.peSymbol,
+                    strike: r.strike,
+                    ltp: r.peLtp,
+                    selected: r.strike === bestPe.strike,
+                  });
+                }
+                return acc;
+              }, []);
+
         selectedStrikes = canUseLockedOverride
           ? lockedOverride
           : {
@@ -1016,18 +1108,47 @@ export function runSimulationUpToStep(
               peStrike: bestPe.strike,
               peEntryScanLtp: bestPe.peLtp,
               lockedAtTime: bar.timeStr,
+              ceCandidates,
+              peCandidates,
             };
+
+        const hasRealPair =
+          Boolean(realOptionCandles?.[selectedStrikes.ceSymbol]) &&
+          Boolean(realOptionCandles?.[selectedStrikes.peSymbol]);
         const isCustom = Boolean(params.customCeStrike || params.customPeStrike);
+        const ceBrokerName = formatBrokerStrikeLabel(selectedStrikes.ceSymbol);
+        const peBrokerName = formatBrokerStrikeLabel(selectedStrikes.peSymbol);
+        const formatProof = (list?: LockCandidateSnapshot[], side?: 'CE' | 'PE') => {
+          if (!list || list.length === 0) return '';
+          return list
+            .map((c) => `${c.strike}${side ?? ''} ₹${c.ltp.toFixed(2)}${c.selected ? ' ✓' : ''}`)
+            .join(' | ');
+        };
+        const ceProofStr = formatProof(selectedStrikes.ceCandidates, 'CE');
+        const peProofStr = formatProof(selectedStrikes.peCandidates, 'PE');
+        const proofLine =
+          ceProofStr || peProofStr
+            ? `\n@${bar.timeStr} check — ${ceProofStr ? `CE: ${ceProofStr}` : ''}${ceProofStr && peProofStr ? ' · ' : ''}${peProofStr ? `PE: ${peProofStr}` : ''}`
+            : '';
+
         alerts.unshift({
           id: `${bar.timeStr}-STRIKE-LOCK`,
           timeStr: bar.timeStr,
           category: 'STRIKE',
           title: isCustom
-            ? 'Custom Broker Strikes Pinned'
+            ? hasRealPair
+              ? 'Custom Broker Strikes Pinned (Real NSE F&O)'
+              : 'Custom Broker Strikes Pinned'
+            : hasRealPair
+            ? 'Below-₹40 Strikes Locked (Real NSE F&O)'
             : optionChainSource === 'FYERS_LIVE'
-            ? `Below-₹40 Strikes Selected (Fyers IV ${impliedIvUsed.toFixed(1)}%)`
-            : `Below-₹40 Strikes Selected (Live IV ${impliedIvUsed.toFixed(1)}%)`,
-          detail: `${selectedStrikes.ceSymbol} @ ₹${selectedStrikes.ceEntryScanLtp.toFixed(2)}  ·  ${selectedStrikes.peSymbol} @ ₹${selectedStrikes.peEntryScanLtp.toFixed(2)}`,
+            ? `Below-₹40 Strikes Selected (Fyers Live Chain · IV ${impliedIvUsed.toFixed(1)}%)`
+            : optionChainSource === 'NSE_LIVE'
+            ? `Below-₹40 Strikes Selected (NSE Live Chain · IV ${impliedIvUsed.toFixed(1)}%)`
+            : `Est. Strikes (BS Estimate · IV ${impliedIvUsed.toFixed(1)}% — Not Live Broker)`,
+          detail: `${ceBrokerName} @ ₹${selectedStrikes.ceEntryScanLtp.toFixed(2)}  ·  ${peBrokerName} @ ₹${selectedStrikes.peEntryScanLtp.toFixed(2)}${proofLine}`,
+          symbol: selectedStrikes.ceSymbol,
+          secondarySymbol: selectedStrikes.peSymbol,
         });
       } else {
         alerts.unshift({
@@ -1386,8 +1507,23 @@ export function runSimulationUpToStep(
   const totalRealizedPnl = round2(closedTrades.reduce((acc, t) => acc + t.pnlInr, 0));
   const totalUnrealizedPnl = activePos ? activePos.unrealizedPnl : 0;
 
-  const buildOptSeries = (strike: number, side: 'CE' | 'PE'): OptionCandle[] =>
-    visibleSession.map((b) => {
+  const buildOptSeries = (strike: number, side: 'CE' | 'PE'): OptionCandle[] => {
+    const sym =
+      side === 'CE'
+        ? selectedStrikes?.ceSymbol ?? `${params.expiryPrefix}${strike}CE`
+        : selectedStrikes?.peSymbol ?? `${params.expiryPrefix}${strike}PE`;
+    return visibleSession.map((b) => {
+      const realTuple = getRealOptTuple(sym, b.timeStr);
+      if (realTuple && realTuple[3] > 0) {
+        return {
+          timeStr: b.timeStr,
+          open: round2(realTuple[0]),
+          high: round2(realTuple[1]),
+          low: round2(realTuple[2]),
+          close: round2(realTuple[3]),
+          isClosed: true,
+        };
+      }
       const o = getCalibratedGreeks(b.open, strike, side, b.timeStr).price;
       let c = getCalibratedGreeks(b.close, strike, side, b.timeStr).price;
       const p1 = getCalibratedGreeks(b.high, strike, side, b.timeStr).price;
@@ -1406,9 +1542,17 @@ export function runSimulationUpToStep(
         isClosed: true,
       };
     });
+  };
 
   const ceCandles = selectedStrikes ? buildOptSeries(selectedStrikes.ceStrike, 'CE') : [];
   const peCandles = selectedStrikes ? buildOptSeries(selectedStrikes.peStrike, 'PE') : [];
+  const realFnoOptionData = Boolean(
+    selectedStrikes &&
+      realOptionCandles?.[selectedStrikes.ceSymbol] &&
+      Object.keys(realOptionCandles[selectedStrikes.ceSymbol]).length > 0 &&
+      realOptionCandles?.[selectedStrikes.peSymbol] &&
+      Object.keys(realOptionCandles[selectedStrikes.peSymbol]).length > 0
+  );
   const ceFiveMinCandles = buildOptionFiveMinCandles(ceCandles);
   const peFiveMinCandles = buildOptionFiveMinCandles(peCandles);
   const ceRedBar1m = findOptionRedBar(ceCandles, '1-MIN');
@@ -1420,10 +1564,38 @@ export function runSimulationUpToStep(
     const rb = liveChainOverride?.runningBar;
     if (!isLiveFeed || !rb) return null;
     if (visibleSession.some((b) => b.timeStr === rb.timeStr)) return null;
+    const sym =
+      side === 'CE'
+        ? selectedStrikes?.ceSymbol ?? `${params.expiryPrefix}${strike}CE`
+        : selectedStrikes?.peSymbol ?? `${params.expiryPrefix}${strike}PE`;
+    const liveQuote = getLiveChainQuote(strike, side);
+    const liveRealBar = realOptionCandles?.[sym]?.[rb.timeStr];
+    if (liveRealBar && liveRealBar[3] > 0) {
+      const cVal = liveQuote !== null && liveQuote > 0 ? liveQuote : round2(liveRealBar[3]);
+      return {
+        timeStr: rb.timeStr,
+        open: round2(liveRealBar[0]),
+        high: Math.max(round2(liveRealBar[1]), cVal),
+        low: Math.min(round2(liveRealBar[2]), cVal),
+        close: cVal,
+        isClosed: false,
+      };
+    }
+    const prevReal = getRealOptTuple(sym, rb.timeStr);
+    if (prevReal && liveQuote !== null && liveQuote > 0) {
+      const openVal = round2(prevReal[3]);
+      return {
+        timeStr: rb.timeStr,
+        open: openVal,
+        high: Math.max(openVal, liveQuote),
+        low: Math.min(openVal, liveQuote),
+        close: liveQuote,
+        isClosed: false,
+      };
+    }
     const o = getCalibratedGreeks(rb.open, strike, side, rb.timeStr).price;
     const p1 = getCalibratedGreeks(rb.high, strike, side, rb.timeStr).price;
     const p2 = getCalibratedGreeks(rb.low, strike, side, rb.timeStr).price;
-    const liveQuote = getLiveChainQuote(strike, side);
     const c =
       liveQuote !== null && liveQuote > 0
         ? liveQuote
@@ -1484,6 +1656,7 @@ export function runSimulationUpToStep(
       expiryDateStr
     ),
     optionChainSource,
+    realFnoOptionData,
     indiaVixUsed,
     impliedIvUsed,
     remainingDteDays,

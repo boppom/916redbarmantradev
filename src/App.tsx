@@ -27,6 +27,7 @@ import {
   LiveChainRow,
   OptionChainSourceType,
   RawBarTuple,
+  RealOptionOhlcTuple,
   SelectedStrikes,
   StrategyParams,
   TOTAL_SESSION_BARS,
@@ -40,7 +41,9 @@ import { PythonSourcePanel } from './components/PythonSourcePanel';
 import { StrategyGuidePanel } from './components/StrategyGuidePanel';
 import { CopySymbolButton } from './components/CopySymbolButton';
 import { playCue, playStrategyAlertSound } from './utils/soundAlerts';
+import type { RecentBacktestDayDto } from './components/LastFiveDaysPanel';
 import {
+  formatBrokerStrikeLabel,
   getCurrentWeekNiftyExpiry,
   getNseMarketState,
 } from './utils/marketTime';
@@ -224,12 +227,26 @@ export default function App() {
   >(() => {
     if (typeof window === 'undefined') return {};
     try {
-      const raw = window.localStorage.getItem('nifty916-locked-strikes-v1');
+      const raw = window.localStorage.getItem('nifty916-locked-strikes-v2');
       return raw ? (JSON.parse(raw) as Record<string, SelectedStrikes>) : {};
     } catch {
       return {};
     }
   });
+
+  const [realFnoByDate, setRealFnoByDate] = useState<
+    Record<
+      string,
+      {
+        realOptionCandles: Record<string, Record<string, RealOptionOhlcTuple>>;
+        realOptionSelection: SelectedStrikes | null;
+      }
+    >
+  >({});
+
+  // When Market is closed/pre-open (0 closed bars today), load the latest completed real NSE session
+  // so Live Market Feed always displays real broker-matching strikes instead of demo Trial Replay data.
+  const [lastSessionPreview, setLastSessionPreview] = useState<RecentBacktestDayDto | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -364,15 +381,120 @@ export default function App() {
     marketTab === 'live' &&
     hasLiveTodayBars &&
     (marketState.status === 'LIVE' || marketState.status === 'CLOSED');
+  const isUsingLastSessionPreview =
+    marketTab === 'live' && !isUsingLiveBars && Boolean(lastSessionPreview && lastSessionPreview.bars.length > 0);
+
+  useEffect(() => {
+    if (marketTab !== 'live' || hasLiveTodayBars || lastSessionPreview) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/backtest-5d?days=1');
+        if (!res.ok) return;
+        const json = (await res.json()) as { ok: boolean; days?: RecentBacktestDayDto[] };
+        if (!cancelled && json.ok && json.days && json.days.length > 0) {
+          setLastSessionPreview(json.days[0]);
+        }
+      } catch {
+        // Leave preview null on transient failure
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [marketTab, hasLiveTodayBars, lastSessionPreview]);
 
   const maxSteps = isUsingLiveBars
     ? liveFeed!.closedBars.length
+    : isUsingLastSessionPreview
+    ? lastSessionPreview!.bars.length
     : customBars
     ? customBars.length
     : TOTAL_SESSION_BARS;
 
+  // Fetch real exchange-traded NSE F&O 1-minute option candles for today's live session & custom strikes
+  const liveRedBarForFno = useMemo(() => {
+    if (!liveFeed || !liveFeed.closedBars.length) return null;
+    const rb = liveFeed.closedBars.find((b) => b[0] >= '09:16' && b[4] < b[1]);
+    return rb ? { time: rb[0], spot: rb[4] } : null;
+  }, [liveFeed]);
+
+  useEffect(() => {
+    if (!isUsingLiveBars || !liveFeed || !liveRedBarForFno) return;
+    let cancelled = false;
+    const extraSyms: string[] = [];
+    if (params.customCeStrike && params.customCeStrike > 0) {
+      extraSyms.push(`${params.expiryPrefix}${params.customCeStrike}CE`);
+    }
+    if (params.customPeStrike && params.customPeStrike > 0) {
+      extraSyms.push(`${params.expiryPrefix}${params.customPeStrike}PE`);
+    }
+    const fetchRealFno = async () => {
+      try {
+        const qs = new URLSearchParams({
+          date: liveFeed.todayDateIst,
+          prefix: params.expiryPrefix,
+          expiryDate: liveFeed.nseExpiryDate ?? liveFeed.todayDateIst,
+          spot: String(liveRedBarForFno.spot),
+          atTime: liveRedBarForFno.time,
+          iv: String(liveFeed.impliedIvPct ?? liveFeed.indiaVix ?? 13.5),
+          basis: String(liveFeed.forwardBasis ?? 0),
+        });
+        if (extraSyms.length > 0) qs.set('symbols', extraSyms.join(','));
+        const res = await fetch(`/api/option-candles?${qs.toString()}`);
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          ok: boolean;
+          dateStr?: string;
+          realOptionCandles?: Record<string, Record<string, RealOptionOhlcTuple>>;
+          realOptionSelection?: SelectedStrikes | null;
+        };
+        if (cancelled || !json.ok || !json.realOptionCandles) return;
+        const targetDate = json.dateStr ?? liveFeed.todayDateIst;
+        setRealFnoByDate((prev) => ({
+          ...prev,
+          [targetDate]: {
+            realOptionCandles: {
+              ...(prev[targetDate]?.realOptionCandles ?? {}),
+              ...json.realOptionCandles,
+            },
+            realOptionSelection: json.realOptionSelection ?? prev[targetDate]?.realOptionSelection ?? null,
+          },
+        }));
+      } catch {
+        // Keep existing live option candles if transient network issue
+      }
+    };
+    void fetchRealFno();
+    if (marketState.status !== 'LIVE') {
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = window.setInterval(() => {
+      void fetchRealFno();
+    }, 20_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    isUsingLiveBars,
+    liveFeed?.todayDateIst,
+    liveFeed?.nseExpiryDate,
+    liveRedBarForFno?.time,
+    liveRedBarForFno?.spot,
+    params.expiryPrefix,
+    params.customCeStrike,
+    params.customPeStrike,
+    marketState.status,
+  ]);
+
   const snapshot = useMemo(() => {
     if (isUsingLiveBars && liveFeed) {
+      const fnoDay = realFnoByDate[liveFeed.todayDateIst];
+      const realSelection =
+        !params.customCeStrike && !params.customPeStrike ? fnoDay?.realOptionSelection ?? null : null;
       return runSimulationUpToStep(
         liveFeed.closedBars.length,
         params,
@@ -388,9 +510,38 @@ export default function App() {
           liveRows: liveFeed.liveOptionChain,
           todayDateIst: liveFeed.todayDateIst,
           expiryDateStr: liveFeed.nseExpiryDate,
-          lockedStrikes: lockedLiveStrikesByDate[liveFeed.todayDateIst] ?? null,
+          lockedStrikes: realSelection ?? lockedLiveStrikesByDate[liveFeed.todayDateIst] ?? null,
           recordedMinuteQuotes: recordedQuotesByDate[liveFeed.todayDateIst],
+          realOptionCandles: fnoDay?.realOptionCandles ?? null,
           runningBar: liveFeed.runningBar,
+        }
+      );
+    }
+    if (isUsingLastSessionPreview && lastSessionPreview) {
+      const previewParams: StrategyParams = {
+        ...params,
+        expiryPrefix: lastSessionPreview.expiryPrefix,
+      };
+      return runSimulationUpToStep(
+        lastSessionPreview.bars.length,
+        previewParams,
+        lastSessionPreview.bars,
+        lastSessionPreview.warmupBars,
+        false,
+        undefined,
+        {
+          indiaVix: lastSessionPreview.vix,
+          forwardBasis:
+            typeof lastSessionPreview.forwardBasis === 'number'
+              ? lastSessionPreview.forwardBasis
+              : 0,
+          todayDateIst: lastSessionPreview.dateStr,
+          expiryDateStr: lastSessionPreview.expiryDateStr,
+          realOptionCandles: lastSessionPreview.realOptionCandles ?? null,
+          lockedStrikes:
+            !params.customCeStrike && !params.customPeStrike
+              ? lastSessionPreview.realOptionSelection ?? null
+              : null,
         }
       );
     }
@@ -399,13 +550,24 @@ export default function App() {
       indiaVix: 13.5,
       todayDateIst: '2026-12-15',
     });
-  }, [isUsingLiveBars, liveFeed, stepIndex, params, customBars, recordedQuotesByDate, lockedLiveStrikesByDate]);
+  }, [
+    isUsingLiveBars,
+    isUsingLastSessionPreview,
+    lastSessionPreview,
+    liveFeed,
+    stepIndex,
+    params,
+    customBars,
+    recordedQuotesByDate,
+    lockedLiveStrikesByDate,
+    realFnoByDate,
+  ]);
 
-  // Lock today's First Red Bar CE/PE strikes once selected on live option chain so afternoon IV ticks never swap strikes
+  // Lock today's First Red Bar CE/PE strikes once selected on real NSE F&O / live option chain
   useEffect(() => {
     if (!isUsingLiveBars || !liveFeed || !snapshot.selectedStrikes) return;
     if (params.customCeStrike || params.customPeStrike) return;
-    if (snapshot.optionChainSource === 'ESTIMATED_BS') return;
+    if (!snapshot.realFnoOptionData && snapshot.optionChainSource === 'ESTIMATED_BS') return;
     const dateKey = liveFeed.todayDateIst;
     const chosen = snapshot.selectedStrikes;
     setLockedLiveStrikesByDate((prev) => {
@@ -413,14 +575,25 @@ export default function App() {
       if (
         existing &&
         existing.lockedAtTime === chosen.lockedAtTime &&
-        existing.ceSymbol.startsWith(params.expiryPrefix) &&
-        existing.peSymbol.startsWith(params.expiryPrefix)
+        existing.ceSymbol === chosen.ceSymbol &&
+        existing.peSymbol === chosen.peSymbol &&
+        !snapshot.realFnoOptionData
+      ) {
+        return prev;
+      }
+      if (
+        existing &&
+        existing.lockedAtTime === chosen.lockedAtTime &&
+        existing.ceSymbol === chosen.ceSymbol &&
+        existing.peSymbol === chosen.peSymbol &&
+        existing.ceEntryScanLtp === chosen.ceEntryScanLtp &&
+        existing.peEntryScanLtp === chosen.peEntryScanLtp
       ) {
         return prev;
       }
       const next = { [dateKey]: chosen };
       try {
-        window.localStorage.setItem('nifty916-locked-strikes-v1', JSON.stringify(next));
+        window.localStorage.setItem('nifty916-locked-strikes-v2', JSON.stringify(next));
       } catch {
         // ignore storage quota errors
       }
@@ -431,6 +604,7 @@ export default function App() {
     liveFeed,
     snapshot.selectedStrikes,
     snapshot.optionChainSource,
+    snapshot.realFnoOptionData,
     params.customCeStrike,
     params.customPeStrike,
     params.expiryPrefix,
@@ -496,7 +670,7 @@ export default function App() {
 
   // Trigger distinct sound & voice cues on replay step advance (play each alert id at most once per run)
   useEffect(() => {
-    if (isUsingLiveBars) return;
+    if (isUsingLiveBars || isUsingLastSessionPreview) return;
     if (stepIndex > prevStepRef.current) {
       const currentAlerts = snapshot.alerts.filter(
         (a) => a.timeStr === snapshot.currentTimeStr && !playedReplayAlertsRef.current.has(a.id)
@@ -517,7 +691,7 @@ export default function App() {
       }
     }
     prevStepRef.current = stepIndex;
-  }, [isUsingLiveBars, stepIndex, snapshot.alerts, snapshot.currentTimeStr]);
+  }, [isUsingLiveBars, isUsingLastSessionPreview, stepIndex, snapshot.alerts, snapshot.currentTimeStr]);
 
   // Trigger sound & voice cues when a new live closed candle produces an unseen alert (never repeat same alert id)
   useEffect(() => {
@@ -698,7 +872,7 @@ export default function App() {
       const next = { ...prev };
       delete next[dateKey];
       try {
-        window.localStorage.setItem('nifty916-locked-strikes-v1', JSON.stringify(next));
+        window.localStorage.setItem('nifty916-locked-strikes-v2', JSON.stringify(next));
       } catch {
         // ignore storage quota errors
       }
@@ -949,9 +1123,24 @@ export default function App() {
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
                 {marketState.detail}
+                {isUsingLastSessionPreview && lastSessionPreview
+                  ? ` · Showing Last Real Session (${lastSessionPreview.dateStr})`
+                  : ''}
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Active weekly contract prefix is locked to <code className="font-mono text-amber-700 dark:text-amber-300">{params.expiryPrefix}</code> ({expiryInfo.formattedDate}). Live NSE Nifty 50 1-minute scanning starts automatically during 09:15–15:30 IST Monday–Friday; use Market Closed · Trial Replay to test the scanner anytime.
+                {isUsingLastSessionPreview && lastSessionPreview ? (
+                  <>
+                    Loaded real NSE 1-minute candles &amp; real NSE F&amp;O option strikes for{' '}
+                    <strong className="font-mono text-slate-900 dark:text-slate-100">
+                      {lastSessionPreview.dateStr} ({lastSessionPreview.expiryPrefix})
+                    </strong>
+                    . Verify directly in your broker terminal. Live scanning auto-resumes Monday 09:15 IST.
+                  </>
+                ) : (
+                  <>
+                    Active weekly contract prefix is locked to <code className="font-mono text-amber-700 dark:text-amber-300">{params.expiryPrefix}</code> ({expiryInfo.formattedDate}). Live NSE Nifty 50 1-minute scanning starts automatically during 09:15–15:30 IST Monday–Friday; use Market Closed · Trial Replay to test the scanner anytime.
+                  </>
+                )}
               </p>
             </div>
             <button
@@ -959,7 +1148,7 @@ export default function App() {
               onClick={() => setMarketTab('closed_replay')}
               className="px-4 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
             >
-              Open Market Closed · Trial Replay
+              Open Trial Replay
             </button>
           </section>
         )}
@@ -1080,10 +1269,12 @@ export default function App() {
         <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg px-3 sm:px-4 py-3 space-y-3">
           <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 sm:gap-4">
             {/* Playback Controls (shown in Trial Replay or when Live feed hasn't loaded; shows live summary when live) */}
-            {isUsingLiveBars ? (
+            {isUsingLiveBars || isUsingLastSessionPreview ? (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                  Live Session ({liveFeed?.todayDateIst})
+                  {isUsingLiveBars
+                    ? `Live Session (${liveFeed?.todayDateIst})`
+                    : `Last Real Session (${lastSessionPreview?.dateStr})`}
                 </span>
                 <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
@@ -1452,27 +1643,44 @@ export default function App() {
             <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
               <span className="truncate">
                 {params.customCeStrike || params.customPeStrike
-                  ? `Pinned Strikes (${params.expiryPrefix})`
+                  ? 'Pinned Strikes'
+                  : snapshot.realFnoOptionData
+                  ? '<₹40 Strikes (Real NSE)'
+                  : !isUsingLiveBars && !isUsingLastSessionPreview
+                  ? 'Demo Strikes (BS Est.)'
                   : `<₹40 Strikes (${params.expiryPrefix})`}
               </span>
-              <span className="truncate">
-                {snapshot.optionChainSource === 'FYERS_LIVE'
+              <span
+                className={`truncate font-medium ${
+                  snapshot.realFnoOptionData
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : snapshot.optionChainSource === 'ESTIMATED_BS'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : ''
+                }`}
+              >
+                {snapshot.realFnoOptionData
+                  ? 'Real F&O 1m'
+                  : snapshot.optionChainSource === 'FYERS_LIVE'
                   ? 'Fyers Live'
                   : snapshot.optionChainSource === 'NSE_LIVE'
                   ? `NSE · IV ${snapshot.impliedIvUsed.toFixed(1)}%`
-                  : `Est VIX ${snapshot.indiaVixUsed.toFixed(1)}%`}
+                  : `BS Est. (VIX ${snapshot.indiaVixUsed.toFixed(1)}%)`}
               </span>
             </div>
             {snapshot.selectedStrikes ? (
-              <div className="mt-1.5 space-y-1.5 font-mono tabular-nums text-xs">
+              <div className="mt-1.5 space-y-1.5 tabular-nums text-xs">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-emerald-700 dark:text-emerald-400 font-medium truncate">
-                      {snapshot.selectedStrikes.ceSymbol}
+                    <span
+                      className="text-emerald-700 dark:text-emerald-400 font-semibold truncate"
+                      title={snapshot.selectedStrikes.ceSymbol}
+                    >
+                      {formatBrokerStrikeLabel(snapshot.selectedStrikes.ceSymbol)}
                     </span>
                     <CopySymbolButton text={snapshot.selectedStrikes.ceSymbol} compact />
                   </div>
-                  <div className="flex items-baseline gap-1.5 shrink-0">
+                  <div className="flex items-baseline gap-1.5 shrink-0 font-mono">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.ceEntryScanLtp.toFixed(1)}
                     </span>
@@ -1483,12 +1691,15 @@ export default function App() {
                 </div>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-rose-700 dark:text-rose-400 font-medium truncate">
-                      {snapshot.selectedStrikes.peSymbol}
+                    <span
+                      className="text-rose-700 dark:text-rose-400 font-semibold truncate"
+                      title={snapshot.selectedStrikes.peSymbol}
+                    >
+                      {formatBrokerStrikeLabel(snapshot.selectedStrikes.peSymbol)}
                     </span>
                     <CopySymbolButton text={snapshot.selectedStrikes.peSymbol} compact />
                   </div>
-                  <div className="flex items-baseline gap-1.5 shrink-0">
+                  <div className="flex items-baseline gap-1.5 shrink-0 font-mono">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       @{snapshot.selectedStrikes.lockedAtTime} ₹{snapshot.selectedStrikes.peEntryScanLtp.toFixed(1)}
                     </span>
@@ -1675,11 +1886,14 @@ export default function App() {
                             Active Leg · {ap.side}
                           </span>
                           <span
-                            className={`text-sm font-mono font-bold ${
+                            className={`text-sm font-bold ${
                               ap.side === 'CE' ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
-                            {ap.symbol}
+                            {formatBrokerStrikeLabel(ap.symbol)}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400">
+                            ({ap.symbol})
                           </span>
                           <CopySymbolButton text={ap.symbol} compact darkSurface />
                           <span className="text-[11px] sm:text-xs font-mono text-slate-300">
@@ -1848,16 +2062,30 @@ export default function App() {
                   closedTrades={displayedClosedTrades}
                   alerts={snapshot.alerts}
                   isDark={isDark}
+                  realFnoOptionData={Boolean(snapshot.realFnoOptionData)}
                 />
               </div>
 
               {/* Right Column: Live AlertManager Feed */}
               <aside className="lg:col-span-4 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg flex flex-col overflow-hidden max-h-[460px] lg:max-h-[760px]">
-                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
-                    Scanner Alert Feed
-                  </h2>
-                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display truncate">
+                      Scanner Alert Feed
+                    </h2>
+                    {!isUsingLiveBars && !isUsingLastSessionPreview && (
+                      <p className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                        Demo Trial Replay (BS Estimate — Not Broker Match)
+                      </p>
+                    )}
+                    {isUsingLastSessionPreview && lastSessionPreview && (
+                      <p className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        {lastSessionPreview.dateStr} ·{' '}
+                        {snapshot.realFnoOptionData ? 'Real NSE F&O 1m' : 'BS Estimate'}
+                      </p>
+                    )}
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                     {snapshot.alerts.length} events
                   </span>
                 </div>
@@ -1888,14 +2116,36 @@ export default function App() {
                           </span>
                         </div>
 
-                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{alert.detail}</p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed whitespace-pre-line">
+                          {alert.detail}
+                        </p>
 
                         {alert.symbol && (
-                          <div className="flex items-center justify-between gap-2 pt-0.5">
-                            <span className="text-[11px] font-mono text-slate-900 dark:text-slate-200 font-medium">
-                              {alert.symbol}
-                            </span>
-                            <CopySymbolButton text={alert.symbol} label="Copy Strike" compact />
+                          <div className="space-y-1 pt-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                                  {formatBrokerStrikeLabel(alert.symbol)}
+                                </span>
+                                <span className="ml-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                  {alert.symbol}
+                                </span>
+                              </div>
+                              <CopySymbolButton text={alert.symbol} label="Copy" compact />
+                            </div>
+                            {alert.secondarySymbol && (
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                                    {formatBrokerStrikeLabel(alert.secondarySymbol)}
+                                  </span>
+                                  <span className="ml-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                    {alert.secondarySymbol}
+                                  </span>
+                                </div>
+                                <CopySymbolButton text={alert.secondarySymbol} label="Copy" compact />
+                              </div>
+                            )}
                           </div>
                         )}
 

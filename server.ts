@@ -8,6 +8,10 @@ import {
   fetchOneYearHistoricalDatasets,
   fetchRecentTradingDays1m,
 } from './src/engine/historicalFetcher';
+import {
+  enrichRecentDaysWithRealFnoOptions,
+  fetchRealOptionsForDayAndRedBar,
+} from './src/engine/fnoOptionFetcher';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -677,12 +681,52 @@ async function startServer() {
   app.get('/api/backtest-5d', async (req: Request, res: Response) => {
     try {
       const numDays = Math.max(1, Math.min(10, Number(req.query.days) || 5));
-      const days = await fetchRecentTradingDays1m(numDays);
+      const rawDays = await fetchRecentTradingDays1m(numDays);
+      const days = await enrichRecentDaysWithRealFnoOptions(rawDays);
       res.json({ ok: true, days });
     } catch (err) {
       res.status(502).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to fetch last 5 trading days',
+      });
+    }
+  });
+
+  app.get('/api/option-candles', async (req: Request, res: Response) => {
+    try {
+      const dateStr = String(req.query.date ?? '').trim();
+      const prefix = String(req.query.prefix ?? '').trim();
+      const expiryDate = String(req.query.expiryDate ?? dateStr).trim();
+      const spot = Number(req.query.spot) || 0;
+      const atTime = String(req.query.atTime ?? '09:17').trim();
+      const iv = Number(req.query.iv) || 13.5;
+      const basis = Number(req.query.basis) || 0;
+      const extraSymbols = String(req.query.symbols ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || (!prefix && extraSymbols.length === 0)) {
+        res.status(400).json({ ok: false, error: 'Missing date and prefix/symbols' });
+        return;
+      }
+
+      const data = await fetchRealOptionsForDayAndRedBar(
+        dateStr,
+        prefix,
+        expiryDate,
+        spot,
+        atTime,
+        iv,
+        basis,
+        extraSymbols,
+        20_000
+      );
+      res.json({ ok: true, dateStr, ...data });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to fetch real NSE F&O option candles',
       });
     }
   });

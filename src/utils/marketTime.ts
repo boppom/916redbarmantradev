@@ -161,3 +161,47 @@ export function getCurrentWeekNiftyExpiry(now: Date = new Date()): NiftyExpiryIn
   const formattedDate = `${dd} ${MONTH_DISPLAY[expMonth]} ${expYear} (Tue)`;
   return { prefix, formattedDate, isMonthly };
 }
+
+const WEEKLY_CODE_TO_MONTH_IDX: Record<string, number> = {
+  '1': 0, '2': 1, '3': 2, '4': 3, '5': 4, '6': 5,
+  '7': 6, '8': 7, '9': 8, O: 9, N: 10, D: 11,
+};
+
+function getLastTuesdayDayOfMonth(year: number, monthIdx: number): number {
+  const lastDay = new Date(Date.UTC(year, monthIdx + 1, 0));
+  const wd = lastDay.getUTCDay();
+  const diff = (wd - 2 + 7) % 7; // Tuesday = 2
+  return lastDay.getUTCDate() - diff;
+}
+
+/**
+ * Converts an NSE/Kite contract symbol into a broker-terminal readable label.
+ * Examples:
+ * - "NIFTY26D2225950CE" -> "NIFTY 22 Dec 25950 CE"
+ * - "NIFTY26DEC25950PE" -> "NIFTY 29 Dec 25950 PE"
+ * - "NIFTY2610625500CE" -> "NIFTY 06 Jan 25500 CE"
+ */
+export function formatBrokerStrikeLabel(symbol: string): string {
+  if (!symbol) return '';
+  const weekly = symbol.match(/^([A-Z]+?)(\d{2})([1-9OND])(\d{2})(\d+)(CE|PE)$/);
+  if (weekly) {
+    const [, root, , mCode, dd, strike, side] = weekly;
+    const mIdx = WEEKLY_CODE_TO_MONTH_IDX[mCode];
+    if (mIdx !== undefined) {
+      return `${root} ${dd} ${MONTH_DISPLAY[mIdx]} ${strike} ${side}`;
+    }
+  }
+  const monthly = symbol.match(/^([A-Z]+?)(\d{2})([A-Z]{3})(\d+)(CE|PE)$/);
+  if (monthly) {
+    const [, root, yy, mAbbr, strike, side] = monthly;
+    const mIdx = MONTH_ABBR.indexOf(mAbbr);
+    if (mIdx !== -1) {
+      const fullYear = 2000 + Number(yy);
+      const dd = String(getLastTuesdayDayOfMonth(fullYear, mIdx)).padStart(2, '0');
+      return `${root} ${dd} ${MONTH_DISPLAY[mIdx]} ${strike} ${side}`;
+    }
+    return `${root} ${mAbbr} ${strike} ${side}`;
+  }
+  return symbol;
+}
+

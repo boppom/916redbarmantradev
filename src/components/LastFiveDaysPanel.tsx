@@ -3,12 +3,16 @@ import { Calendar, Download, RefreshCw, TrendingDown, TrendingUp } from 'lucide-
 import {
   generateTradesCsv,
   RawBarTuple,
+  RealOptionOhlcTuple,
   runSimulationUpToStep,
+  SelectedStrikes,
   SimulationSnapshot,
   StrategyParams,
 } from '../engine/scannerEngine';
 import { SpotChart } from './SpotChart';
 import { OptionChart } from './OptionChart';
+import { CopySymbolButton } from './CopySymbolButton';
+import { formatBrokerStrikeLabel } from '../utils/marketTime';
 
 export interface RecentBacktestDayDto {
   dateStr: string;
@@ -16,6 +20,10 @@ export interface RecentBacktestDayDto {
   vix: number;
   expiryPrefix: string;
   expiryDateStr: string;
+  forwardBasis?: number;
+  optionPriceSource?: 'NSE_FNO_ACTUAL' | 'ESTIMATED_BS';
+  realOptionCandles?: Record<string, Record<string, RealOptionOhlcTuple>> | null;
+  realOptionSelection?: SelectedStrikes | null;
   bars: RawBarTuple[];
   warmupBars: RawBarTuple[];
 }
@@ -109,8 +117,14 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
         undefined,
         {
           indiaVix: day.vix,
+          forwardBasis: typeof day.forwardBasis === 'number' ? day.forwardBasis : 0,
           todayDateIst: day.dateStr,
           expiryDateStr: day.expiryDateStr,
+          realOptionCandles: day.realOptionCandles ?? null,
+          lockedStrikes:
+            !params.customCeStrike && !params.customPeStrike
+              ? day.realOptionSelection ?? null
+              : null,
         }
       );
 
@@ -588,8 +602,19 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                       {s.redBar1m ? ` · 1m RB ${s.redBar1m.barTime}` : ''}
                     </div>
                     {s.selectedStrikes && (
-                      <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                        {s.selectedStrikes.ceStrike}CE / {s.selectedStrikes.peStrike}PE
+                      <div className="flex items-center justify-between gap-1 text-[10px]">
+                        <span className="truncate text-slate-500 dark:text-slate-400">
+                          {s.selectedStrikes.ceStrike}CE / {s.selectedStrikes.peStrike}PE
+                        </span>
+                        <span
+                          className={`shrink-0 font-semibold ${
+                            s.realFnoOptionData
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {s.realFnoOptionData ? 'REAL' : 'BS'}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -608,7 +633,16 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
               {selectedResult.day.dateStr} ({WEEKDAY_NAMES[selectedResult.day.weekday]}) — Spot &amp; Strike Levels Breakdown
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 font-mono">
-              Expiry {selectedResult.day.expiryPrefix} ({selectedResult.day.expiryDateStr}) · India VIX {selectedResult.day.vix.toFixed(2)} · {selectedResult.day.bars.length} 1m bars
+              Expiry {selectedResult.day.expiryPrefix} ({selectedResult.day.expiryDateStr}) · India VIX {selectedResult.day.vix.toFixed(2)} · {selectedResult.day.bars.length} 1m bars ·{' '}
+              <span
+                className={
+                  snap.realFnoOptionData
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    : 'text-amber-600 dark:text-amber-400'
+                }
+              >
+                {snap.realFnoOptionData ? 'Real NSE F&O 1m Prices' : 'BS Estimate (Expired Contract)'}
+              </span>
             </p>
           </div>
           <button
@@ -677,22 +711,52 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
               Locked &lt;₹40 Option Strikes {snap.selectedStrikes ? `(@ ${snap.selectedStrikes.lockedAtTime})` : ''}
             </div>
             {snap.selectedStrikes ? (
-              <div className="mt-1.5 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold truncate">
+              <div className="mt-1.5 space-y-2">
+                <div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="min-w-0 flex items-center gap-1">
+                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold font-sans truncate">
+                        {formatBrokerStrikeLabel(snap.selectedStrikes.ceSymbol)}
+                      </span>
+                      <CopySymbolButton text={snap.selectedStrikes.ceSymbol} compact />
+                    </div>
+                    <span className="text-slate-700 dark:text-slate-300 shrink-0 text-[11px]">
+                      ₹{snap.selectedStrikes.ceEntryScanLtp.toFixed(2)} → ₹{(snap.ceLiveLtp ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                     {snap.selectedStrikes.ceSymbol}
-                  </span>
-                  <span className="text-slate-700 dark:text-slate-300 shrink-0">
-                    ₹{snap.selectedStrikes.ceEntryScanLtp.toFixed(1)} → ₹{(snap.ceLiveLtp ?? 0).toFixed(1)}
-                  </span>
+                    {snap.selectedStrikes.ceCandidates && snap.selectedStrikes.ceCandidates.length > 0 && (
+                      <span className="ml-1.5">
+                        · {snap.selectedStrikes.ceCandidates
+                          .map((c) => `${c.strike}:₹${c.ltp.toFixed(1)}${c.selected ? '✓' : ''}`)
+                          .join(' | ')}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-rose-700 dark:text-rose-400 font-semibold truncate">
+                <div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="min-w-0 flex items-center gap-1">
+                      <span className="text-rose-700 dark:text-rose-400 font-semibold font-sans truncate">
+                        {formatBrokerStrikeLabel(snap.selectedStrikes.peSymbol)}
+                      </span>
+                      <CopySymbolButton text={snap.selectedStrikes.peSymbol} compact />
+                    </div>
+                    <span className="text-slate-700 dark:text-slate-300 shrink-0 text-[11px]">
+                      ₹{snap.selectedStrikes.peEntryScanLtp.toFixed(2)} → ₹{(snap.peLiveLtp ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                     {snap.selectedStrikes.peSymbol}
-                  </span>
-                  <span className="text-slate-700 dark:text-slate-300 shrink-0">
-                    ₹{snap.selectedStrikes.peEntryScanLtp.toFixed(1)} → ₹{(snap.peLiveLtp ?? 0).toFixed(1)}
-                  </span>
+                    {snap.selectedStrikes.peCandidates && snap.selectedStrikes.peCandidates.length > 0 && (
+                      <span className="ml-1.5">
+                        · {snap.selectedStrikes.peCandidates
+                          .map((c) => `${c.strike}:₹${c.ltp.toFixed(1)}${c.selected ? '✓' : ''}`)
+                          .join(' | ')}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -741,9 +805,10 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                       ) : (
                         <TrendingDown className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                       )}
-                      <span className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                        #{st.tradeId} · {st.symbol}
+                      <span className="font-bold text-slate-900 dark:text-slate-100 truncate font-sans">
+                        #{st.tradeId} · {formatBrokerStrikeLabel(st.symbol)}
                       </span>
+                      <CopySymbolButton text={st.symbol} compact />
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         ({st.lots}L)
                       </span>
@@ -838,6 +903,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
         closedTrades={snap.closedTrades}
         alerts={snap.alerts}
         isDark={isDark}
+        realFnoOptionData={Boolean(snap.realFnoOptionData)}
       />
 
       {/* Selected Day Detailed Trade Execution Table + Option to Toggle All 5 Days */}

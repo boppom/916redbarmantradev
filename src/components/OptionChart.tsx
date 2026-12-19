@@ -8,6 +8,7 @@ import {
   StrategyAlert,
 } from '../engine/scannerEngine';
 import { CopySymbolButton } from './CopySymbolButton';
+import { formatBrokerStrikeLabel } from '../utils/marketTime';
 
 interface OptionChartProps {
   selectedStrikes: SelectedStrikes | null;
@@ -27,6 +28,7 @@ interface OptionChartProps {
   closedTrades: ClosedTrade[];
   alerts: StrategyAlert[];
   isDark: boolean;
+  realFnoOptionData?: boolean;
 }
 
 interface SingleOptionChartProps {
@@ -257,13 +259,17 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
             </span>
           )}
           <span
-            className={`text-xs font-mono font-semibold truncate ${
+            className={`text-xs font-semibold truncate ${
               side === 'CE'
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : 'text-rose-700 dark:text-rose-400'
             }`}
+            title={contractSymbol}
           >
-            {contractSymbol}
+            {formatBrokerStrikeLabel(contractSymbol)}
+          </span>
+          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+            ({contractSymbol})
           </span>
           <CopySymbolButton text={contractSymbol} label="Copy" compact />
           <CopySymbolButton text={String(strikeNumber)} label={`${strikeNumber}`} compact />
@@ -896,6 +902,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
   closedTrades,
   alerts,
   isDark,
+  realFnoOptionData = false,
 }) => {
   const [viewMode, setViewMode] = useState<'BOTH' | 'CE' | 'PE'>('BOTH');
   const [timeframe, setTimeframe] = useState<'1m' | '5m'>('5m');
@@ -913,6 +920,15 @@ export const OptionChart: React.FC<OptionChartProps> = ({
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
             Options Premium Charts (Below ₹40)
+          </span>
+          <span
+            className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded ${
+              realFnoOptionData
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+            }`}
+          >
+            {realFnoOptionData ? 'Real NSE F&O 1m' : 'BS Estimate'}
           </span>
           <span className="text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
             {timeframe === '5m'
