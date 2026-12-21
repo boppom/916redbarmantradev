@@ -71,9 +71,18 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
 
   const displayCandles = useMemo(() => {
     if (!runningBar) return candles;
+    const prev = candles[candles.length - 1];
     if (timeframe === '1m') {
       if (candles.some((b) => b.timeStr === runningBar.timeStr)) return candles;
-      return [...candles, { ...runningBar, isClosed: false }];
+      return [
+        ...candles,
+        {
+          ...runningBar,
+          isClosed: false,
+          sma30: runningBar.sma30 ?? prev?.sma30,
+          sma31: runningBar.sma31 ?? prev?.sma31,
+        },
+      ];
     }
     const bucket = toFiveMinBucket(runningBar.timeStr);
     const next = [...candles];
@@ -88,7 +97,13 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
         isClosed: false,
       };
     } else {
-      next.push({ ...runningBar, timeStr: bucket, isClosed: false });
+      next.push({
+        ...runningBar,
+        timeStr: bucket,
+        isClosed: false,
+        sma30: runningBar.sma30 ?? prev?.sma30,
+        sma31: runningBar.sma31 ?? prev?.sma31,
+      });
     }
     return next;
   }, [candles, timeframe, runningBar]);
@@ -139,12 +154,14 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
     const prices: number[] = [];
     for (const b of displayCandles) {
       prices.push(b.high, b.low);
+      if (typeof b.sma30 === 'number') prices.push(b.sma30);
+      if (typeof b.sma31 === 'number') prices.push(b.sma31);
+    }
+    if (fiveMinRedBar) {
+      prices.push(fiveMinRedBar.high, fiveMinRedBar.low);
     }
     if (activeRedBar) {
       prices.push(activeRedBar.high, activeRedBar.low);
-    }
-    if (timeframe === '5m' && fiveMinRedBar) {
-      prices.push(fiveMinRedBar.high, fiveMinRedBar.low);
     }
     if (contractLevels) {
       prices.push(
@@ -163,7 +180,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
       minP: Math.max(0, rawMin - span * 0.12),
       maxP: rawMax + span * 0.12,
     };
-  }, [displayCandles, activeRedBar, fiveMinRedBar, timeframe, contractLevels]);
+  }, [displayCandles, activeRedBar, fiveMinRedBar, contractLevels]);
 
   const yScale = (price: number) => {
     const ratio = (price - minP) / (maxP - minP || 1);
@@ -214,6 +231,64 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
     });
     return markers;
   }, [displayCandles, alerts, contractSymbol, timeframe]);
+
+  // SMA 30 & 31 Trend-Hold Cloud segments (identical polarity rule to SpotChart: Green >= , Red <)
+  const cloudSegments = useMemo(() => {
+    const pts: Array<{ x: number; y30: number; y31: number; diff: number }> = [];
+    displayCandles.forEach((b, idx) => {
+      if (typeof b.sma30 === 'number' && typeof b.sma31 === 'number') {
+        pts.push({
+          x: xCenter(idx),
+          y30: yScale(b.sma30),
+          y31: yScale(b.sma31),
+          diff: b.sma30 - b.sma31,
+        });
+      }
+    });
+    if (pts.length < 2) return [];
+    const segs: Array<{
+      key: string;
+      polygon: string;
+      line30: string;
+      line31: string;
+      bullish: boolean;
+    }> = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const crosses = (a.diff > 0 && b.diff < 0) || (a.diff < 0 && b.diff > 0);
+      if (crosses) {
+        const denom = Math.abs(a.diff) + Math.abs(b.diff) || 1;
+        const t = Math.abs(a.diff) / denom;
+        const xc = a.x + (b.x - a.x) * t;
+        const yc = a.y30 + (b.y30 - a.y30) * t;
+        segs.push({
+          key: `opt-seg-${i}-a`,
+          polygon: `${a.x.toFixed(1)},${a.y30.toFixed(1)} ${xc.toFixed(1)},${yc.toFixed(1)} ${a.x.toFixed(1)},${a.y31.toFixed(1)}`,
+          line30: `M${a.x.toFixed(1)},${a.y30.toFixed(1)} L${xc.toFixed(1)},${yc.toFixed(1)}`,
+          line31: `M${a.x.toFixed(1)},${a.y31.toFixed(1)} L${xc.toFixed(1)},${yc.toFixed(1)}`,
+          bullish: a.diff >= 0,
+        });
+        segs.push({
+          key: `opt-seg-${i}-b`,
+          polygon: `${xc.toFixed(1)},${yc.toFixed(1)} ${b.x.toFixed(1)},${b.y30.toFixed(1)} ${b.x.toFixed(1)},${b.y31.toFixed(1)}`,
+          line30: `M${xc.toFixed(1)},${yc.toFixed(1)} L${b.x.toFixed(1)},${b.y30.toFixed(1)}`,
+          line31: `M${xc.toFixed(1)},${yc.toFixed(1)} L${b.x.toFixed(1)},${b.y31.toFixed(1)}`,
+          bullish: b.diff >= 0,
+        });
+      } else {
+        const bullish = Math.abs(a.diff) > 0 ? a.diff >= 0 : b.diff >= 0;
+        segs.push({
+          key: `opt-seg-${i}`,
+          polygon: `${a.x.toFixed(1)},${a.y30.toFixed(1)} ${b.x.toFixed(1)},${b.y30.toFixed(1)} ${b.x.toFixed(1)},${b.y31.toFixed(1)} ${a.x.toFixed(1)},${a.y31.toFixed(1)}`,
+          line30: `M${a.x.toFixed(1)},${a.y30.toFixed(1)} L${b.x.toFixed(1)},${b.y30.toFixed(1)}`,
+          line31: `M${a.x.toFixed(1)},${a.y31.toFixed(1)} L${b.x.toFixed(1)},${b.y31.toFixed(1)}`,
+          bullish,
+        });
+      }
+    }
+    return segs;
+  }, [displayCandles, minP, maxP, slotW]);
 
   const gridStroke = isDark ? '#1e293b' : '#e2e8f0';
   const axisFill = isDark ? '#94a3b8' : '#475569';
@@ -295,36 +370,29 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
           )}
         </div>
 
-        {/* Option First Red Bar Summary (always 1m Red Bar range, plus 5m H/M/L on 5m Filter) */}
+        {/* Option First Red Bar Summary (primary 5m Red Bar close trigger + 1m confirmation) */}
         <div className="text-[11px] font-mono tabular-nums">
-          {activeRedBar ? (
+          {fiveMinRedBar ? (
             <span className="text-amber-700 dark:text-amber-300 font-medium">
-              1m RB ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)} · M ₹
-              {activeRedBar.mid.toFixed(1)} · L ₹{activeRedBar.low.toFixed(1)}
-              {timeframe === '5m' ? (
-                fiveMinRedBar ? (
-                  <span className="ml-2 text-sky-700 dark:text-cyan-300">
-                    | 5m RB ({fiveMinRedBar.barTime}): H ₹{fiveMinRedBar.high.toFixed(1)} · M ₹
-                    {fiveMinRedBar.mid.toFixed(1)} · L ₹{fiveMinRedBar.low.toFixed(1)}
-                  </span>
-                ) : (
-                  <span className="ml-2 text-slate-500 dark:text-slate-400">
-                    | 5m RB: Scanning 09:20+...
-                  </span>
-                )
+              5m RB ({fiveMinRedBar.barTime}): H ₹{fiveMinRedBar.high.toFixed(1)} · M ₹
+              {fiveMinRedBar.mid.toFixed(1)} · L ₹{fiveMinRedBar.low.toFixed(1)}
+              {activeRedBar ? (
+                <span className="ml-2 text-sky-700 dark:text-cyan-300">
+                  | 1m Confirm ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)}
+                </span>
               ) : null}
             </span>
           ) : (
             <span className="text-slate-500 dark:text-slate-400">
-              {timeframe === '5m'
-                ? '1m RB: Scanning 09:16+ · 5m RB: Scanning 09:20+...'
-                : '1m Red Bar: Scanning 09:16+...'}
+              {activeRedBar
+                ? `5m RB: Scanning 09:20+ · 1m Confirm (${activeRedBar.barTime}): H ₹${activeRedBar.high.toFixed(1)}`
+                : '5m RB: Scanning 09:20+ · 1m Confirm: 09:16+...'}
             </span>
           )}
         </div>
       </div>
 
-      {/* OHLC Readout Row */}
+      {/* OHLC + SMA 30/31 Cloud Readout Row */}
       {hoveredBar && (
         <div className="px-3 sm:px-4 pt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
           <span className="text-slate-500 dark:text-slate-400">{hoveredBar.timeStr} IST</span>
@@ -349,6 +417,26 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               ₹{hoveredBar.close.toFixed(1)}
             </strong>
           </span>
+          {typeof hoveredBar.sma30 === 'number' && typeof hoveredBar.sma31 === 'number' && (
+            <>
+              <span className="text-slate-400">|</span>
+              <span>
+                SMA30 <strong className="font-medium text-slate-900 dark:text-slate-100">₹{hoveredBar.sma30.toFixed(2)}</strong>
+              </span>
+              <span>
+                SMA31 <strong className="font-medium text-slate-900 dark:text-slate-100">₹{hoveredBar.sma31.toFixed(2)}</strong>
+              </span>
+              <span
+                className={`text-[10px] font-sans font-bold uppercase px-1.5 py-0.5 rounded ${
+                  hoveredBar.sma30 >= hoveredBar.sma31
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                    : 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'
+                }`}
+              >
+                {hoveredBar.sma30 >= hoveredBar.sma31 ? 'BULL GREEN' : 'BEAR RED'}
+              </span>
+            </>
+          )}
         </div>
       )}
 
@@ -397,149 +485,148 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               );
             })}
 
-            {/* Option First Red Bar Reference Box (Amber Zone + High / Mid / Low) */}
-            {activeRedBar && (
+            {/* Primary 5-Min Option Red Bar Box (Entry requires candle CLOSE strictly above High; Sweep above Mid) */}
+            {fiveMinRedBar && (
               <g>
                 <rect
                   x={padLeft}
-                  y={yScale(activeRedBar.high)}
+                  y={yScale(fiveMinRedBar.high)}
                   width={plotW}
-                  height={Math.max(2, yScale(activeRedBar.low) - yScale(activeRedBar.high))}
+                  height={Math.max(2, yScale(fiveMinRedBar.low) - yScale(fiveMinRedBar.high))}
                   fill="#f59e0b"
                   fillOpacity={isDark ? '0.07' : '0.11'}
                 />
                 <line
                   x1={padLeft}
-                  y1={yScale(activeRedBar.high)}
+                  y1={yScale(fiveMinRedBar.high)}
                   x2={width - padRight}
-                  y2={yScale(activeRedBar.high)}
+                  y2={yScale(fiveMinRedBar.high)}
                   stroke={rbHighColor}
-                  strokeWidth="1.2"
+                  strokeWidth="1.25"
                   strokeDasharray="5 4"
                 />
                 <text
                   x={width - padRight - 6}
-                  y={yScale(activeRedBar.high) - 4}
+                  y={yScale(fiveMinRedBar.high) - 4}
                   textAnchor="end"
                   fill={rbHighColor}
                   fontSize="10"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  {activeRedBar.timeframe} RB HIGH ₹{activeRedBar.high.toFixed(1)}
+                  5m RB CLOSE&gt; ₹{fiveMinRedBar.high.toFixed(1)}
                 </text>
 
                 <line
                   x1={padLeft}
-                  y1={yScale(activeRedBar.mid)}
+                  y1={yScale(fiveMinRedBar.mid)}
                   x2={width - padRight}
-                  y2={yScale(activeRedBar.mid)}
+                  y2={yScale(fiveMinRedBar.mid)}
                   stroke={rbMidColor}
                   strokeWidth="1"
                   strokeDasharray="2 3"
                 />
                 <text
                   x={width - padRight - 6}
-                  y={yScale(activeRedBar.mid) - 4}
+                  y={yScale(fiveMinRedBar.mid) - 4}
                   textAnchor="end"
                   fill={rbMidColor}
-                  fontSize="10"
+                  fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  RB MID ₹{activeRedBar.mid.toFixed(1)}
+                  5m MID ₹{fiveMinRedBar.mid.toFixed(1)}
                 </text>
 
                 <line
                   x1={padLeft}
-                  y1={yScale(activeRedBar.low)}
+                  y1={yScale(fiveMinRedBar.low)}
                   x2={width - padRight}
-                  y2={yScale(activeRedBar.low)}
+                  y2={yScale(fiveMinRedBar.low)}
                   stroke={rbLowColor}
                   strokeWidth="1.2"
                   strokeDasharray="5 4"
                 />
                 <text
                   x={width - padRight - 6}
-                  y={yScale(activeRedBar.low) + 12}
+                  y={yScale(fiveMinRedBar.low) + 12}
                   textAnchor="end"
                   fill={rbLowColor}
-                  fontSize="10"
+                  fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  {activeRedBar.timeframe} RB LOW ₹{activeRedBar.low.toFixed(1)}
+                  5m RB LOW ₹{fiveMinRedBar.low.toFixed(1)}
                 </text>
               </g>
             )}
 
-            {/* 5-Min Option Red Bar High / Mid / Low Markers on 5m Filter */}
-            {timeframe === '5m' && fiveMinRedBar && (() => {
-              const rb5HighColor = isDark ? '#22d3ee' : '#0284c7';
-              const rb5MidColor = isDark ? '#c084fc' : '#7c3aed';
-              const rb5LowColor = isDark ? '#fb923c' : '#ea580c';
+            {/* Secondary 1-Min Option Red Bar Confirmation Reference */}
+            {activeRedBar && (() => {
+              const rb1HighColor = isDark ? '#22d3ee' : '#0284c7';
               const labelX = padLeft + plotW * 0.5;
               return (
                 <g>
                   <line
                     x1={padLeft}
-                    y1={yScale(fiveMinRedBar.high)}
+                    y1={yScale(activeRedBar.high)}
                     x2={width - padRight}
-                    y2={yScale(fiveMinRedBar.high)}
-                    stroke={rb5HighColor}
-                    strokeWidth="1.15"
+                    y2={yScale(activeRedBar.high)}
+                    stroke={rb1HighColor}
+                    strokeWidth="1.05"
                     strokeDasharray="7 4"
+                    strokeOpacity="0.8"
                   />
                   <text
                     x={labelX}
-                    y={yScale(fiveMinRedBar.high) - 4}
+                    y={yScale(activeRedBar.high) - 4}
                     textAnchor="middle"
-                    fill={rb5HighColor}
-                    fontSize="9.5"
+                    fill={rb1HighColor}
+                    fontSize="9"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    5m RB HIGH ₹{fiveMinRedBar.high.toFixed(1)}
-                  </text>
-
-                  <line
-                    x1={padLeft}
-                    y1={yScale(fiveMinRedBar.mid)}
-                    x2={width - padRight}
-                    y2={yScale(fiveMinRedBar.mid)}
-                    stroke={rb5MidColor}
-                    strokeWidth="1"
-                    strokeDasharray="3 4"
-                  />
-                  <text
-                    x={labelX}
-                    y={yScale(fiveMinRedBar.mid) - 4}
-                    textAnchor="middle"
-                    fill={rb5MidColor}
-                    fontSize="9.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    5m MID ₹{fiveMinRedBar.mid.toFixed(1)}
-                  </text>
-
-                  <line
-                    x1={padLeft}
-                    y1={yScale(fiveMinRedBar.low)}
-                    x2={width - padRight}
-                    y2={yScale(fiveMinRedBar.low)}
-                    stroke={rb5LowColor}
-                    strokeWidth="1.15"
-                    strokeDasharray="7 4"
-                  />
-                  <text
-                    x={labelX}
-                    y={yScale(fiveMinRedBar.low) + 11}
-                    textAnchor="middle"
-                    fill={rb5LowColor}
-                    fontSize="9.5"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    5m RB LOW ₹{fiveMinRedBar.low.toFixed(1)}
+                    1m CONFIRM H ₹{activeRedBar.high.toFixed(1)}
                   </text>
                 </g>
               );
             })()}
+
+            {/* SMA 30 & 31 Trend-Hold Cloud on both CE & PE (1m & 5m) */}
+            {cloudSegments.length > 0 && (
+              <g>
+                {cloudSegments.map((seg) => {
+                  const cloudFill = seg.bullish ? '#10b981' : '#f43f5e';
+                  const line30Color = seg.bullish
+                    ? isDark
+                      ? '#34d399'
+                      : '#059669'
+                    : isDark
+                    ? '#fb7185'
+                    : '#e11d48';
+                  const line31Color = seg.bullish ? '#10b981' : '#f43f5e';
+                  return (
+                    <g key={seg.key}>
+                      <polygon
+                        points={seg.polygon}
+                        fill={cloudFill}
+                        fillOpacity={isDark ? '0.24' : '0.18'}
+                      />
+                      <path
+                        d={seg.line30}
+                        fill="none"
+                        stroke={line30Color}
+                        strokeWidth="1.4"
+                        strokeOpacity="0.9"
+                      />
+                      <path
+                        d={seg.line31}
+                        fill="none"
+                        stroke={line31Color}
+                        strokeWidth="1.1"
+                        strokeOpacity="0.75"
+                      />
+                    </g>
+                  );
+                })}
+              </g>
+            )}
 
             {/* Entry / SL / 1:1 / T1 / T2 Lines */}
             {contractLevels && (
@@ -648,15 +735,15 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               const isIgnored0915 = bar.timeStr === '09:15';
               const isLockedRedBar =
                 !isIgnored0915 &&
-                activeRedBar !== null &&
-                (timeframe === '1m'
-                  ? activeRedBar.barTime === bar.timeStr
-                  : toFiveMinBucket(activeRedBar.barTime) === bar.timeStr);
+                fiveMinRedBar !== null &&
+                (timeframe === '5m'
+                  ? fiveMinRedBar.barTime === bar.timeStr
+                  : toFiveMinBucket(bar.timeStr) === fiveMinRedBar.barTime);
               const isLocked5mRedBar =
                 !isIgnored0915 &&
-                timeframe === '5m' &&
-                fiveMinRedBar !== null &&
-                fiveMinRedBar.barTime === bar.timeStr;
+                timeframe === '1m' &&
+                activeRedBar !== null &&
+                activeRedBar.barTime === bar.timeStr;
               const isClosed = bar.isClosed !== false;
               const bodyTop = yScale(Math.max(bar.open, bar.close));
               const bodyBottom = yScale(Math.min(bar.open, bar.close));
@@ -695,7 +782,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                     />
                   )}
 
-                  {/* First Red Bar Highlight Column */}
+                  {/* 5-Min First Red Bar (09:20+) Primary Highlight Column */}
                   {isLockedRedBar && (
                     <rect
                       x={cx - candleW / 2 - 3}
@@ -709,7 +796,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                     />
                   )}
 
-                  {/* 5-Min First Red Bar (09:20+) Highlight Column */}
+                  {/* 1-Min Confirmation Red Bar Dashed Highlight Column */}
                   {isLocked5mRedBar && (
                     <rect
                       x={cx - candleW / 2 - 5}
@@ -932,8 +1019,8 @@ export const OptionChart: React.FC<OptionChartProps> = ({
           </span>
           <span className="text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
             {timeframe === '5m'
-              ? '5m Observation (with 1m Red Bar Range) · Entry on 1m'
-              : '1-Minute Closed Candles (Entry Execution)'}
+              ? '5m RB Close Trigger · SMA-30/31 Cloud'
+              : '1m Closed Candles · SMA-30/31 Cloud & 5m RB Close'}
           </span>
         </div>
 
@@ -1050,16 +1137,21 @@ export const OptionChart: React.FC<OptionChartProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-t border-slate-200 dark:border-slate-800/60 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>09:15 (1m &amp; 5m): Hatched / Ignored</span>
+              <span>09:15: Hatched / Ignored</span>
               <span aria-hidden="true">·</span>
               <span className="text-amber-700 dark:text-amber-300">
-                Amber Box: 1m First Red Bar Range (CE &amp; PE)
+                Amber Box: 5m Opt RB (Premium Must CLOSE Above High)
               </span>
               <span aria-hidden="true">·</span>
-              <span>Observe 5m · Entry 1m Closed Candle (Spot + Option)</span>
+              <span>
+                SMA-30/31 Cloud:{' '}
+                <strong className="text-emerald-700 dark:text-emerald-400 font-medium">Green Bullish</strong>
+                {' / '}
+                <strong className="text-rose-600 dark:text-rose-400 font-medium">Red Bearish</strong>
+              </span>
             </div>
             <span className="font-mono tabular-nums text-slate-500">
-              <span className="sm:hidden">Swipe chart ↔ · </span>Tap candle for prices
+              <span className="sm:hidden">Swipe chart ↔ · </span>Closing price required
             </span>
           </div>
         </div>

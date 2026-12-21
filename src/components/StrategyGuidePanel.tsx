@@ -169,16 +169,19 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
               <strong className="text-slate-900 dark:text-slate-100">Ignore 09:15 IST:</strong> Never trade or mark the 09:15:00 opening candle; it absorbs overnight gap volatility.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-100">Lock First 1m Red Bar (09:16+):</strong> Wait for the first 1-minute candle from 09:16 onwards that closes Red (<code className="font-mono text-rose-600 dark:text-rose-300">Close &lt; Open</code>). Mark its <code className="font-mono text-emerald-700 dark:text-emerald-300">High</code>, <code className="font-mono text-amber-700 dark:text-amber-300">Mid</code>, and <code className="font-mono text-rose-600 dark:text-rose-300">Low</code>.
+              <strong className="text-slate-900 dark:text-slate-100">Lock First 5m Red Bar (09:20+ · Entry/Exit Zone):</strong> Ignore the opening 09:15–09:19 5-min bar. Wait for the first closed 5-minute candle from 09:20 onwards that closes Red (<code className="font-mono text-rose-600 dark:text-rose-300">Close &lt; Open</code>). All entries, opposite-boundary exits, and liquidity sweep flips use its <code className="font-mono text-emerald-700 dark:text-emerald-300">5m High</code>, <code className="font-mono text-amber-700 dark:text-amber-300">5m Mid</code>, and <code className="font-mono text-rose-600 dark:text-rose-300">5m Low</code>. The <strong>1m First Red Bar (09:16+)</strong> is displayed strictly for confirmation.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-100">Pick Below-₹40 Strikes (&lt; ₹40):</strong> Immediately select one CE strike and one PE strike from the weekly chain trading closest to and strictly below ₹40 (₹15–₹39.99).
+              <strong className="text-slate-900 dark:text-slate-100">Pick Below-₹40 Strikes (&lt; ₹40):</strong> Lock one CE strike and one PE strike from the weekly chain trading closest to and strictly below ₹40 (₹15–₹39.99).
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-100">Closed-Candle Confirmation (Spot + Option):</strong> Never enter on a running tick. Buy <strong>CE</strong> only when a 1m Spot candle closes strictly above <code className="font-mono text-emerald-700 dark:text-emerald-300">Red Bar High</code> AND the CE option&apos;s closed 1m candle closes green (<code className="font-mono">Close &gt; Open</code>); buy <strong>PE</strong> only when Spot closes below <code className="font-mono text-rose-600 dark:text-rose-300">Red Bar Low</code> AND the PE option&apos;s closed 1m candle closes green.
+              <strong className="text-slate-900 dark:text-slate-100">Closed-Candle Entry (Spot + Option Premium Closing Price):</strong> Never enter on a running tick or wick—<strong>closing is mandatory</strong>. Buy <strong>CE</strong> only when Spot closes strictly above <code className="font-mono text-emerald-700 dark:text-emerald-300">5m RB High</code> AND the CE option&apos;s closed candle is green and <strong>closes strictly above its 5m Option Red Bar High</strong> (above Mid for sweep flips). Buy <strong>PE</strong> only when Spot closes below <code className="font-mono text-rose-600 dark:text-rose-300">5m RB Low</code> AND the PE option&apos;s closed candle is green and <strong>closes strictly above its 5m Option Red Bar High</strong>. Exit opposite legs if Spot closes back below <code className="font-mono">5m RB Low</code> (CE) or above <code className="font-mono">5m RB High</code> (PE).
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-100">Liquidity Sweep Flip:</strong> If Spot breaks below Low (triggering PE) and then snaps back to close strictly above <code className="font-mono text-amber-700 dark:text-amber-300">Red Bar Mid</code> with CE closed-candle confirmation, exit PE immediately and flip into CE (and vice versa if Spot breaks High then closes below Mid with PE closed-candle confirmation).
+              <strong className="text-slate-900 dark:text-slate-100">SMA 30/31 Cloud Trend Filter (Shown on Spot &amp; Option Charts):</strong> Never take a counter-trend entry. When the SMA 30/31 cloud is <strong>Bearish Red</strong> (<code className="font-mono text-rose-600 dark:text-rose-300">SMA 30 &lt; SMA 31</code>), <strong>no CE trade</strong> (standard or flip) is allowed. When it is <strong>Bullish Green</strong> (<code className="font-mono text-emerald-700 dark:text-emerald-300">SMA 30 ≥ SMA 31</code>), <strong>no PE trade</strong> is allowed.
+            </li>
+            <li>
+              <strong className="text-slate-900 dark:text-slate-100">Liquidity Sweep Flip (5m RB Mid):</strong> If Spot closes below 5m RB Low and then snaps back to close strictly above <code className="font-mono text-amber-700 dark:text-amber-300">5m RB Mid</code> with CE closed-candle confirmation, exit PE immediately and flip into CE only if SMA 30/31 is Bullish Green (and vice versa if Spot closes above 5m RB High then below 5m RB Mid with PE confirmation—flip to PE only if SMA 30/31 is Bearish Red).
             </li>
           </ol>
         </section>
@@ -210,7 +213,7 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
                   <strong className="text-slate-900 dark:text-slate-200">Run to 09:45:</strong> Fast-forwards the entire morning session to 09:45 IST to inspect the complete chart and `trial_trades.csv` journal.
                 </li>
                 <li>
-                  <strong className="text-slate-900 dark:text-slate-200">5m Filter / 1m Entry (Chart Toggle):</strong> Observes 5-minute candles with the SMA-30/31 trend cloud and 1-minute First Red Bar range overlaid, while switching to 1m Entry shows the exact 1-minute execution candles.
+                  <strong className="text-slate-900 dark:text-slate-200">5m Filter / 1m Entry (Chart Toggle):</strong> Switches candle granularity while keeping the primary <strong>5-minute First Red Bar (Entry/Exit)</strong> box and the <strong>1-minute First Red Bar (Confirmation)</strong> reference visible on both views.
                 </li>
               </ul>
             </div>
@@ -269,10 +272,10 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
               Bullish Liquidity Sweep (PE Exit → CE Flip)
             </p>
             <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-300">
-              <li>First Red Bar locks (e.g., High <strong>25,954</strong> · Mid <strong>25,935</strong> · Low <strong>25,916</strong>).</li>
-              <li>Nifty breaks below <strong>Low (25,916)</strong>, sweeping retail stop-losses (a PE Buy may trigger).</li>
-              <li>Buyers absorb the selling and a subsequent 1-min candle <strong>closes strictly above Mid (25,935)</strong>.</li>
-              <li><strong>Scanner Action:</strong> Immediately exits the losing PE leg and flips into the selected <strong>₹40 CE contract</strong> (using {params.enable2xFlip ? `2x lots (${params.lots * 2})` : `${params.lots} lots`}).</li>
+              <li>First 5-Min Red Bar locks (09:20+ closed red; 09:15–09:19 ignored) with its High / Mid / Low box.</li>
+              <li>Nifty closes below <strong>5m RB Low</strong>, sweeping retail stop-losses (a PE Buy may trigger if SMA 30/31 is Bearish Red).</li>
+              <li>Buyers absorb the selling and a subsequent candle <strong>closes strictly above 5m RB Mid</strong>.</li>
+              <li><strong>Scanner Action:</strong> Immediately exits any losing PE leg and flips into the selected <strong>₹40 CE contract</strong> (using {params.enable2xFlip ? `2x lots (${params.lots * 2})` : `${params.lots} lots`}) only when SMA 30/31 is <strong>Bullish Green</strong> (<code className="font-mono">SMA 30 ≥ SMA 31</code>); otherwise the CE flip is skipped. 1m Red Bar confirmation is shown in the alert.</li>
             </ol>
           </div>
 
@@ -281,10 +284,10 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
               Bearish Liquidity Sweep (CE Exit → PE Flip)
             </p>
             <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-300">
-              <li>First Red Bar locks its High / Mid / Low box from 09:16+ onwards.</li>
-              <li>Nifty spikes above <strong>Red Bar High</strong>, trapping late CE breakout buyers.</li>
-              <li>Sellers step in and a subsequent 1-min candle <strong>closes strictly below Red Bar Mid</strong>.</li>
-              <li><strong>Scanner Action:</strong> Immediately closes any open CE position and flips into the selected <strong>₹40 PE contract</strong>.</li>
+              <li>First 5-Min Red Bar locks its High / Mid / Low box from 09:20+ onwards.</li>
+              <li>Nifty closes above <strong>5m RB High</strong>, trapping late CE breakout buyers.</li>
+              <li>Sellers step in and a subsequent candle <strong>closes strictly below 5m RB Mid</strong>.</li>
+              <li><strong>Scanner Action:</strong> Immediately closes any open CE position and flips into the selected <strong>₹40 PE contract</strong> only when SMA 30/31 is <strong>Bearish Red</strong> (<code className="font-mono">SMA 30 &lt; SMA 31</code>); otherwise the PE flip is skipped. 1m Red Bar confirmation is shown in the alert.</li>
             </ol>
           </div>
         </div>

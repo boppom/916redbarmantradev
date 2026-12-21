@@ -110,22 +110,36 @@ export default function App() {
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
   const [showMobileControls, setShowMobileControls] = useState<boolean>(false);
 
-  const [params, setParams] = useState<StrategyParams>({
-    expiryPrefix: initialExpiry.prefix,
-    lotSize: 65,
-    lots: 3,
-    maxRiskPts: 15,
-    enable2xFlip: false,
-    enableLastLotTsl: true,
-    maxTradesPerDay: 2,
-    customCeStrike: null,
-    customPeStrike: null,
-    customSlByTrade: {},
+  const [params, setParams] = useState<StrategyParams>(() => {
+    let savedMaxRiskPts = 15;
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('nifty916-sl-risk-pts-v1');
+        const parsed = raw !== null ? Number(raw) : NaN;
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
+          savedMaxRiskPts = parsed;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return {
+      expiryPrefix: initialExpiry.prefix,
+      lotSize: 65,
+      lots: 3,
+      maxRiskPts: savedMaxRiskPts,
+      enable2xFlip: false,
+      enableLastLotTsl: true,
+      maxTradesPerDay: 2,
+      customCeStrike: null,
+      customPeStrike: null,
+      customSlByTrade: {},
+    };
   });
 
   const [lotsDraft, setLotsDraft] = useState<string>('3');
   const [lotSizeDraft, setLotSizeDraft] = useState<string>('65');
-  const [slDraft, setSlDraft] = useState<string>('15');
+  const [slDraft, setSlDraft] = useState<string>(() => String(params.maxRiskPts));
   const [activeSlDraft, setActiveSlDraft] = useState<string>('');
 
   useEffect(() => {
@@ -138,6 +152,11 @@ export default function App() {
 
   useEffect(() => {
     setSlDraft(String(params.maxRiskPts));
+    try {
+      window.localStorage.setItem('nifty916-sl-risk-pts-v1', String(params.maxRiskPts));
+    } catch {
+      // ignore storage errors
+    }
   }, [params.maxRiskPts]);
 
   type MinuteQuoteMap = Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
@@ -1235,10 +1254,14 @@ export default function App() {
                 {snapshot.sessionCandles.length >= 1 ? 'Ignored ✓' : 'Waiting close'}
               </div>
               <div className="text-slate-700 dark:text-slate-300">
-                <span className={snapshot.redBar1m ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
-                  2. Red Bar:
+                <span className={snapshot.redBar5m ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold'}>
+                  2. 5m RB:
                 </span>{' '}
-                {snapshot.redBar1m ? `Locked ${snapshot.redBar1m.barTime} ✓` : 'Scanning...'}
+                {snapshot.redBar5m
+                  ? `Locked ${snapshot.redBar5m.barTime} ✓`
+                  : snapshot.redBar1m
+                  ? `1m ${snapshot.redBar1m.barTime} · Wait 5m`
+                  : 'Scanning 09:20+'}
               </div>
               <div className="text-slate-700 dark:text-slate-300 truncate">
                 <span className={snapshot.selectedStrikes ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 font-semibold'}>
@@ -1257,8 +1280,8 @@ export default function App() {
                 <span className="text-sky-700 dark:text-sky-400 font-semibold">4. Signal:</span>{' '}
                 {snapshot.activePosition
                   ? `Active ${snapshot.activePosition.side}`
-                  : snapshot.redBar1m
-                  ? 'Watching 1m...'
+                  : snapshot.redBar5m
+                  ? 'Watching 5m RB...'
                   : 'Standby'}
               </div>
             </div>
@@ -1608,31 +1631,33 @@ export default function App() {
           </div>
 
           {/* KPI 4 placed 2nd on mobile / 4th on desktop? Keep visual desktop order, clean 2x2 on mobile */}
-          {/* KPI 2: 1-Min & 5-Min First Red Bar */}
+          {/* KPI 2: 5-Min First Red Bar (Primary Entry/Exit) & 1-Min Confirmation */}
           <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3 sm:p-4">
             <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
-              <span className="truncate">1m Red Bar</span>
-              <span className="shrink-0">{snapshot.redBar1m ? `${snapshot.redBar1m.barTime}` : 'Scanning'}</span>
+              <span className="truncate">5m Red Bar (Entry/Exit)</span>
+              <span className="shrink-0">{snapshot.redBar5m ? `${snapshot.redBar5m.barTime}` : 'Scanning'}</span>
             </div>
-            {snapshot.redBar1m ? (
+            {snapshot.redBar5m ? (
               <>
                 <div className="mt-1 text-xs sm:text-sm font-semibold font-mono tabular-nums text-amber-700 dark:text-amber-300 leading-snug">
-                  H {snapshot.redBar1m.high.toFixed(0)} · M {snapshot.redBar1m.mid.toFixed(0)} · L{' '}
-                  {snapshot.redBar1m.low.toFixed(0)}
+                  H {snapshot.redBar5m.high.toFixed(0)} · M {snapshot.redBar5m.mid.toFixed(0)} · L{' '}
+                  {snapshot.redBar5m.low.toFixed(0)}
                 </div>
                 <div className="mt-1.5 text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
-                  {snapshot.redBar5m
-                    ? `5m (${snapshot.redBar5m.barTime}): H ${snapshot.redBar5m.high.toFixed(0)} · M ${snapshot.redBar5m.mid.toFixed(0)} · L ${snapshot.redBar5m.low.toFixed(0)}`
-                    : '5m: Scanning 09:20+ (09:15 ignored)'}
+                  {snapshot.redBar1m
+                    ? `1m Confirm (${snapshot.redBar1m.barTime}): H ${snapshot.redBar1m.high.toFixed(0)} · M ${snapshot.redBar1m.mid.toFixed(0)} · L ${snapshot.redBar1m.low.toFixed(0)}`
+                    : '1m Confirm: Pending'}
                 </div>
               </>
             ) : (
               <>
                 <div className="mt-1 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
-                  Wait Close &lt; Open
+                  Wait 5m Close &lt; Open
                 </div>
-                <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500">
-                  09:15 excluded
+                <div className="mt-1.5 text-[11px] sm:text-xs font-mono tabular-nums text-slate-500 truncate">
+                  {snapshot.redBar1m
+                    ? `1m Confirm (${snapshot.redBar1m.barTime}): H ${snapshot.redBar1m.high.toFixed(0)} · L ${snapshot.redBar1m.low.toFixed(0)}`
+                    : '09:15 excluded (scan 09:20+)'}
                 </div>
               </>
             )}

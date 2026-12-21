@@ -209,11 +209,13 @@ interface DayTradeOut {
 function simulateSingleDay(
   day: HistoricalDayInput,
   params: BacktestParams,
-  useLastLotTsl: boolean
+  useLastLotTsl: boolean,
+  priorCloses: number[] = []
 ): { redBarTime: string; trades: DayTradeOut[] } {
   const bars = day.bars;
   if (bars.length < 3) return { redBarTime: '-', trades: [] };
 
+  const closeWindow: number[] = priorCloses.slice(-35);
   const prefix = getExpiryPrefixFromDate(day.dateStr);
   const iv = Math.max(8, Math.min(45, round2(day.vix)));
 
@@ -233,6 +235,13 @@ function simulateSingleDay(
   let sweepFired = false;
   let peArmed = true;
   let ceArmed = true;
+
+  type OptBar = { timeStr: string; open: number; high: number; low: number; close: number };
+  type OptRed5m = { high: number; mid: number; low: number };
+  const ceOptHistory: OptBar[] = [];
+  const peOptHistory: OptBar[] = [];
+  let ceOptRed5m: OptRed5m | null = null;
+  let peOptRed5m: OptRed5m | null = null;
 
   interface OpenPos {
     side: 'CE' | 'PE';
@@ -308,23 +317,69 @@ function simulateSingleDay(
 
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
+    // Maintain rolling SMA-30 / SMA-31 cloud across every bar (including 09:15 and lock bar)
+    closeWindow.push(bar.close);
+    if (closeWindow.length > 35) closeWindow.shift();
+    const w30 = closeWindow.slice(-30);
+    const w31 = closeWindow.slice(-31);
+    const sma30 = w30.reduce((sum, v) => sum + v, 0) / w30.length;
+    const sma31 = w31.reduce((sum, v) => sum + v, 0) / w31.length;
+    // Match SpotChart.tsx cloud color: Green (Bullish) = sma30 >= sma31, Red (Bearish) = sma30 < sma31
+    const smaBullish = sma30 >= sma31;
+    const smaBearish = sma30 < sma31;
+
     // Never mark or trade based on the 1st opening candle (09:15) in either 1m or 5m
     if (bar.timeStr === '09:15' || i === 0) continue;
 
+    // Lock First 5-Min Red Bar (>= 09:20, strictly ignoring 09:15 1st 5m candle) for BOTH 1m-actual and 5m-actual days
     if (!locked) {
-      if (bar.close < bar.open) {
-        locked = true;
-        redBarTime = bar.timeStr;
-        redHigh = bar.high;
-        redLow = bar.low;
-        redMid = round2((bar.high + bar.low) / 2);
-        const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
-        const cePick = pickNearest40Strike(bar.close, 'CE', remDays, iv);
-        const pePick = pickNearest40Strike(bar.close, 'PE', remDays, iv);
-        ceStrike = cePick.strike;
-        peStrike = pePick.strike;
-        ceSymbol = `${prefix}${ceStrike}CE`;
-        peSymbol = `${prefix}${peStrike}PE`;
+      if (day.resolution === '5m-actual') {
+        if (bar.timeStr >= '09:20' && bar.close < bar.open) {
+          locked = true;
+          redBarTime = bar.timeStr;
+          redHigh = bar.high;
+          redLow = bar.low;
+          redMid = round2((bar.high + bar.low) / 2);
+          const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
+          const cePick = pickNearest40Strike(bar.close, 'CE', remDays, iv);
+          const pePick = pickNearest40Strike(bar.close, 'PE', remDays, iv);
+          ceStrike = cePick.strike;
+          peStrike = pePick.strike;
+          ceSymbol = `${prefix}${ceStrike}CE`;
+          peSymbol = `${prefix}${peStrike}PE`;
+        }
+      } else {
+        // Aggregate closed 1m bars up to i into 5-min buckets to lock first complete 5m Red Bar >= 09:20
+        const buckets = new Map<string, HistoricalIntradayBar[]>();
+        for (let k = 0; k <= i; k++) {
+          const b = bars[k];
+          const [hh, mm] = b.timeStr.split(':').map(Number);
+          const bucketMin = Math.floor(mm / 5) * 5;
+          const bucketStr = `${String(hh).padStart(2, '0')}:${String(bucketMin).padStart(2, '0')}`;
+          const arr = buckets.get(bucketStr) ?? [];
+          arr.push(b);
+          buckets.set(bucketStr, arr);
+        }
+        for (const [bTime, bList] of buckets.entries()) {
+          if (bTime < '09:20' || bList.length < 5) continue;
+          const bOpen = bList[0].open;
+          const bClose = bList[bList.length - 1].close;
+          if (bClose < bOpen) {
+            locked = true;
+            redBarTime = bTime;
+            redHigh = Math.max(...bList.map((x) => x.high));
+            redLow = Math.min(...bList.map((x) => x.low));
+            redMid = round2((redHigh + redLow) / 2);
+            const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
+            const cePick = pickNearest40Strike(bar.close, 'CE', remDays, iv);
+            const pePick = pickNearest40Strike(bar.close, 'PE', remDays, iv);
+            ceStrike = cePick.strike;
+            peStrike = pePick.strike;
+            ceSymbol = `${prefix}${ceStrike}CE`;
+            peSymbol = `${prefix}${peStrike}PE`;
+            break;
+          }
+        }
       }
       continue;
     }
@@ -403,13 +458,13 @@ function simulateSingleDay(
     if (activePos && activePos.side === 'CE' && bar.close < redLow) {
       const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
       const exitLtp = bsOptionLtp(bar.close, activePos.strike, 'CE', remDays, iv);
-      closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Opposite Red Bar Low Breakdown Exit');
+      closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Opposite 5m Red Bar Low Breakdown Exit');
       activePos = null;
       closedThisBar = true;
     } else if (activePos && activePos.side === 'PE' && bar.close > redHigh) {
       const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
       const exitLtp = bsOptionLtp(bar.close, activePos.strike, 'PE', remDays, iv);
-      closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Opposite Red Bar High Breakout Exit');
+      closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Opposite 5m Red Bar High Breakout Exit');
       activePos = null;
       closedThisBar = true;
     }
@@ -417,16 +472,65 @@ function simulateSingleDay(
     if (bar.close < redLow) brokeLowPrev = true;
     if (bar.close > redHigh) brokeHighPrev = true;
 
-    const isOptClosedBullish = (side: 'CE' | 'PE', b: HistoricalIntradayBar): boolean => {
+    const getOptBar = (side: 'CE' | 'PE', b: HistoricalIntradayBar): OptBar => {
       const strike = side === 'CE' ? ceStrike : peStrike;
       const remDays = getRemainingTradingDaysForBar(day.weekday, b.timeStr);
-      return (
-        bsOptionLtp(b.close, strike, side, remDays, iv) >
-        bsOptionLtp(b.open, strike, side, remDays, iv)
-      );
+      const o = bsOptionLtp(b.open, strike, side, remDays, iv);
+      const c = bsOptionLtp(b.close, strike, side, remDays, iv);
+      const p1 = bsOptionLtp(b.high, strike, side, remDays, iv);
+      const p2 = bsOptionLtp(b.low, strike, side, remDays, iv);
+      return { timeStr: b.timeStr, open: o, high: Math.max(o, c, p1, p2), low: Math.min(o, c, p1, p2), close: c };
     };
 
-    if (brokeLowPrev && !sweepFired && bar.close > redMid && isOptClosedBullish('CE', bar)) {
+    if (ceOptHistory.length === 0 && i > 0) {
+      for (let k = 0; k < i; k++) {
+        const prevBar = bars[k];
+        if (prevBar.timeStr < '09:15') continue;
+        ceOptHistory.push(getOptBar('CE', prevBar));
+        peOptHistory.push(getOptBar('PE', prevBar));
+      }
+    }
+    const ceOptBar = getOptBar('CE', bar);
+    const peOptBar = getOptBar('PE', bar);
+    ceOptHistory.push(ceOptBar);
+    peOptHistory.push(peOptBar);
+
+    const findOptRed5m = (hist: OptBar[]): OptRed5m | null => {
+      if (day.resolution === '5m-actual') {
+        const hit = hist.find((x) => x.timeStr >= '09:20' && x.close < x.open);
+        return hit ? { high: hit.high, low: hit.low, mid: round2((hit.high + hit.low) / 2) } : null;
+      }
+      const buckets = new Map<string, OptBar[]>();
+      for (const x of hist) {
+        const [hh, mm] = x.timeStr.split(':').map(Number);
+        const bucketStr = `${String(hh).padStart(2, '0')}:${String(Math.floor(mm / 5) * 5).padStart(2, '0')}`;
+        const arr = buckets.get(bucketStr) ?? [];
+        arr.push(x);
+        buckets.set(bucketStr, arr);
+      }
+      for (const [bTime, bList] of buckets.entries()) {
+        if (bTime < '09:20' || bList.length < 5) continue;
+        if (bList[bList.length - 1].close < bList[0].open) {
+          const hi = Math.max(...bList.map((x) => x.high));
+          const lo = Math.min(...bList.map((x) => x.low));
+          return { high: hi, low: lo, mid: round2((hi + lo) / 2) };
+        }
+      }
+      return null;
+    };
+
+    if (!ceOptRed5m) ceOptRed5m = findOptRed5m(ceOptHistory);
+    if (!peOptRed5m) peOptRed5m = findOptRed5m(peOptHistory);
+
+    const isOptClosedConfirmed = (side: 'CE' | 'PE', mode: 'ENTRY' | 'SWEEP'): boolean => {
+      const optBar = side === 'CE' ? ceOptBar : peOptBar;
+      const optRed = side === 'CE' ? ceOptRed5m : peOptRed5m;
+      if (!(optBar.close > optBar.open)) return false;
+      if (!optRed) return true;
+      return mode === 'ENTRY' ? optBar.close > optRed.high : optBar.close > optRed.mid;
+    };
+
+    if (brokeLowPrev && !sweepFired && bar.close > redMid && isOptClosedConfirmed('CE', 'SWEEP')) {
       sweepFired = true;
       if (activePos && activePos.side === 'PE') {
         const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
@@ -434,7 +538,7 @@ function simulateSingleDay(
         closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
         activePos = null;
       }
-      if (canOpenNewTrade()) {
+      if (canOpenNewTrade() && smaBullish) {
         const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
         ceArmed = false;
         activePos = openLeg('CE', bar, flipLots);
@@ -442,7 +546,7 @@ function simulateSingleDay(
       continue;
     }
 
-    if (brokeHighPrev && !sweepFired && bar.close < redMid && isOptClosedBullish('PE', bar)) {
+    if (brokeHighPrev && !sweepFired && bar.close < redMid && isOptClosedConfirmed('PE', 'SWEEP')) {
       sweepFired = true;
       if (activePos && activePos.side === 'CE') {
         const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
@@ -450,7 +554,7 @@ function simulateSingleDay(
         closeLeg(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
         activePos = null;
       }
-      if (canOpenNewTrade()) {
+      if (canOpenNewTrade() && smaBearish) {
         const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
         peArmed = false;
         activePos = openLeg('PE', bar, flipLots);
@@ -462,10 +566,10 @@ function simulateSingleDay(
     if (bar.close <= redHigh) ceArmed = true;
 
     if (!activePos && !closedThisBar && canOpenNewTrade() && bar.timeStr < '14:30') {
-      if (peArmed && bar.close < redLow && isOptClosedBullish('PE', bar)) {
+      if (peArmed && smaBearish && bar.close < redLow && isOptClosedConfirmed('PE', 'ENTRY')) {
         peArmed = false;
         activePos = openLeg('PE', bar, params.lots);
-      } else if (ceArmed && bar.close > redHigh && isOptClosedBullish('CE', bar)) {
+      } else if (ceArmed && smaBullish && bar.close > redHigh && isOptClosedConfirmed('CE', 'ENTRY')) {
         ceArmed = false;
         activePos = openLeg('CE', bar, params.lots);
       }
@@ -511,14 +615,17 @@ export function runOneYearBacktest(
   let sweepTradesCount = 0;
   let sweepWins = 0;
 
+  let priorCloses: number[] = [];
+
   for (const day of sortedDays) {
     if (day.resolution === '1m-actual') actual1mDays += 1;
     else actual5mDays += 1;
 
-    const primaryRes = simulateSingleDay(day, params, params.enableLastLotTsl);
+    const primaryRes = simulateSingleDay(day, params, params.enableLastLotTsl, priorCloses);
     const fixedRes = params.enableLastLotTsl
-      ? simulateSingleDay(day, params, false)
+      ? simulateSingleDay(day, params, false, priorCloses)
       : primaryRes;
+    priorCloses = priorCloses.concat(day.bars.map((b) => b.close)).slice(-35);
 
     const dayPnl = round2(primaryRes.trades.reduce((acc, t) => acc + t.pnlInr, 0));
     const fixedDayPnl = round2(fixedRes.trades.reduce((acc, t) => acc + t.pnlInr, 0));

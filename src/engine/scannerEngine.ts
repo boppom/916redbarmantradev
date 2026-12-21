@@ -183,6 +183,8 @@ export interface OptionCandle {
   low: number;
   close: number;
   isClosed?: boolean;
+  sma30?: number;
+  sma31?: number;
 }
 
 export interface SimulationSnapshot {
@@ -574,13 +576,16 @@ function buildOptionFiveMinCandles(optCandles: OptionCandle[]): OptionCandle[] {
   }
   const result: OptionCandle[] = [];
   for (const [timeStr, bars] of buckets.entries()) {
+    const lastBar = bars[bars.length - 1];
     result.push({
       timeStr,
       open: bars[0].open,
       high: Math.max(...bars.map((b) => b.high)),
       low: Math.min(...bars.map((b) => b.low)),
-      close: bars[bars.length - 1].close,
+      close: lastBar.close,
       isClosed: bars.length >= 5,
+      sma30: lastBar.sma30,
+      sma31: lastBar.sma31,
     });
   }
   return result;
@@ -645,6 +650,14 @@ export function runSimulationUpToStep(
   let sweepAlertFired = false;
   let peArmed = true;
   let ceArmed = true;
+  let peCloudBlockLogged = false;
+  let ceCloudBlockLogged = false;
+  let peOptCloseWaitLogged = false;
+  let ceOptCloseWaitLogged = false;
+  const ceOptHistory: OptionCandle[] = [];
+  const peOptHistory: OptionCandle[] = [];
+  let ceOptRedBar5m: RedBarReference | null = null;
+  let peOptRedBar5m: RedBarReference | null = null;
 
   let activePos: ActivePosition | null = null;
   const closedTrades: ClosedTrade[] = [];
@@ -819,9 +832,39 @@ export function runSimulationUpToStep(
     };
   };
 
-  const isClosedOptionConfirmed = (sym: string, bar: Candle): boolean => {
+  const getOptionCloseConfirmation = (
+    sym: string,
+    side: 'CE' | 'PE',
+    bar: Candle,
+    mode: 'ENTRY' | 'SWEEP'
+  ): { confirmed: boolean; reason: string; optClose: number; refLevel: number | null } => {
     const optBar = getClosedOptCandle(sym, bar);
-    return optBar.close > optBar.open;
+    const optRed5m = side === 'CE' ? ceOptRedBar5m : peOptRedBar5m;
+    const isGreen = optBar.close > optBar.open;
+    if (!optRed5m) {
+      return {
+        confirmed: isGreen,
+        reason: isGreen
+          ? `Opt closed green (₹${optBar.close.toFixed(2)} > O ₹${optBar.open.toFixed(2)})`
+          : `Opt closed red (₹${optBar.close.toFixed(2)} ≤ O ₹${optBar.open.toFixed(2)})`,
+        optClose: optBar.close,
+        refLevel: null,
+      };
+    }
+    const refLevel = mode === 'ENTRY' ? optRed5m.high : optRed5m.mid;
+    const refLabel = mode === 'ENTRY' ? '5m Opt RB High' : '5m Opt RB Mid';
+    const aboveRef = optBar.close > refLevel;
+    const confirmed = isGreen && aboveRef;
+    return {
+      confirmed,
+      reason: confirmed
+        ? `Opt Close ₹${optBar.close.toFixed(2)} > ${refLabel} ₹${refLevel.toFixed(2)}`
+        : !aboveRef
+        ? `Opt Close ₹${optBar.close.toFixed(2)} ≤ ${refLabel} ₹${refLevel.toFixed(2)}`
+        : `Opt closed red (₹${optBar.close.toFixed(2)} ≤ O ₹${optBar.open.toFixed(2)})`,
+      optClose: optBar.close,
+      refLevel,
+    };
   };
 
   const logTrade = (
@@ -943,8 +986,8 @@ export function runSimulationUpToStep(
           id: `${bar.timeStr}-5M-LOCK`,
           timeStr: bar.timeStr,
           category: 'LOCK',
-          title: `5-Min First Red Bar Locked (${candidate.timeStr})`,
-          detail: `09:15 1st 5m candle ignored. Control Zone High ${redBar5m.high.toFixed(2)} / Mid ${redBar5m.mid.toFixed(2)} / Low ${redBar5m.low.toFixed(2)}`,
+          title: `5-Min First Red Bar Locked (${candidate.timeStr}) — Entry/Exit Zone`,
+          detail: `09:15 1st 5m candle ignored. Primary Zone High ${redBar5m.high.toFixed(2)} / Mid ${redBar5m.mid.toFixed(2)} / Low ${redBar5m.low.toFixed(2)}.`,
         });
       }
     }
@@ -977,8 +1020,8 @@ export function runSimulationUpToStep(
           id: `${bar.timeStr}-1M-LOCK`,
           timeStr: bar.timeStr,
           category: 'LOCK',
-          title: `1-Min First Red Bar Locked (${bar.timeStr})`,
-          detail: `High ${redBar1m.high.toFixed(2)} · Mid ${redBar1m.mid.toFixed(2)} · Low ${redBar1m.low.toFixed(2)}`,
+          title: `1-Min First Red Bar (${bar.timeStr}) — Confirmation Only`,
+          detail: `High ${redBar1m.high.toFixed(2)} · Mid ${redBar1m.mid.toFixed(2)} · Low ${redBar1m.low.toFixed(2)} (display confirmation; entries/exits use 5m Red Bar).`,
         });
 
         // Build chain at First Red Bar close (prefer real NSE F&O prices at bar.timeStr whenever available)
@@ -1288,169 +1331,297 @@ export function runSimulationUpToStep(
 
     if (!selectedStrikes) continue;
 
-    // Opposite Red-Bar boundary invalidation on closed candle:
-    // never keep a CE active when Spot closes strictly below Red Bar Low, or PE active above Red Bar High
-    if (activePos && activePos.side === 'CE' && bar.close < redBar1m.low) {
+    // Track closed 1m option candles incrementally (including 09:20–09:24 before Spot 5m RB closes) with zero lookahead
+    if (ceOptHistory.length === 0 && i > 0) {
+      for (let k = 0; k < i; k++) {
+        const prevBar = visibleSession[k];
+        if (prevBar.timeStr < '09:15') continue;
+        ceOptHistory.push({
+          timeStr: prevBar.timeStr,
+          ...getClosedOptCandle(selectedStrikes.ceSymbol, prevBar),
+          isClosed: true,
+        });
+        peOptHistory.push({
+          timeStr: prevBar.timeStr,
+          ...getClosedOptCandle(selectedStrikes.peSymbol, prevBar),
+          isClosed: true,
+        });
+      }
+    }
+    const ceClosedOpt = getClosedOptCandle(selectedStrikes.ceSymbol, bar);
+    const peClosedOpt = getClosedOptCandle(selectedStrikes.peSymbol, bar);
+    ceOptHistory.push({ timeStr: bar.timeStr, ...ceClosedOpt, isClosed: true });
+    peOptHistory.push({ timeStr: bar.timeStr, ...peClosedOpt, isClosed: true });
+    if (!ceOptRedBar5m) {
+      ceOptRedBar5m = findOptionRedBar(buildOptionFiveMinCandles(ceOptHistory), '5-MIN');
+    }
+    if (!peOptRedBar5m) {
+      peOptRedBar5m = findOptionRedBar(buildOptionFiveMinCandles(peOptHistory), '5-MIN');
+    }
+
+    if (!redBar5m) continue;
+
+    // 1-Min Red Bar is display-only confirmation (never triggers or blocks trades)
+    const get1mConfirmText = (side: 'CE' | 'PE', closePx: number): string => {
+      const rb1m = redBar1m;
+      if (!rb1m) return '1m RB: Pending';
+      if (side === 'CE') {
+        if (closePx > rb1m.high) return `1m RB Confirm ✓ (Close > 1m H ${rb1m.high.toFixed(2)})`;
+        if (closePx > rb1m.mid) return `1m RB Confirm (Close > 1m Mid ${rb1m.mid.toFixed(2)})`;
+        return `1m RB Info (Close ≤ 1m Mid ${rb1m.mid.toFixed(2)})`;
+      }
+      if (closePx < rb1m.low) return `1m RB Confirm ✓ (Close < 1m L ${rb1m.low.toFixed(2)})`;
+      if (closePx < rb1m.mid) return `1m RB Confirm (Close < 1m Mid ${rb1m.mid.toFixed(2)})`;
+      return `1m RB Info (Close ≥ 1m Mid ${rb1m.mid.toFixed(2)})`;
+    };
+
+    // Opposite 5-Min Red-Bar boundary invalidation on closed candle:
+    // never keep a CE active when Spot closes strictly below 5m Red Bar Low, or PE active above 5m Red Bar High
+    if (activePos && activePos.side === 'CE' && bar.close < redBar5m.low) {
       const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
       logTrade(
         activePos,
         bar.timeStr,
         exitLtp,
         activePos.remainingLots,
-        'Opposite Red Bar Low Breakdown Exit'
+        'Opposite 5m Red Bar Low Breakdown Exit'
       );
       alerts.unshift({
         id: `${bar.timeStr}-EXIT-CE-RBLOW`,
         timeStr: bar.timeStr,
         category: 'EXIT',
-        title: `Exit CE (Closed Below RB Low): ${activePos.symbol}`,
-        detail: `Spot closed at ${bar.close.toFixed(2)} < RB Low ${redBar1m.low.toFixed(2)}. Exited ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)}.`,
+        title: `Exit CE (Closed Below 5m RB Low): ${activePos.symbol}`,
+        detail: `Spot closed at ${bar.close.toFixed(2)} < 5m RB Low ${redBar5m.low.toFixed(2)}. Exited ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)}.`,
         symbol: activePos.symbol,
       });
       activePos = null;
       closedThisBar = true;
-    } else if (activePos && activePos.side === 'PE' && bar.close > redBar1m.high) {
+    } else if (activePos && activePos.side === 'PE' && bar.close > redBar5m.high) {
       const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
       logTrade(
         activePos,
         bar.timeStr,
         exitLtp,
         activePos.remainingLots,
-        'Opposite Red Bar High Breakout Exit'
+        'Opposite 5m Red Bar High Breakout Exit'
       );
       alerts.unshift({
         id: `${bar.timeStr}-EXIT-PE-RBHIGH`,
         timeStr: bar.timeStr,
         category: 'EXIT',
-        title: `Exit PE (Closed Above RB High): ${activePos.symbol}`,
-        detail: `Spot closed at ${bar.close.toFixed(2)} > RB High ${redBar1m.high.toFixed(2)}. Exited ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)}.`,
+        title: `Exit PE (Closed Above 5m RB High): ${activePos.symbol}`,
+        detail: `Spot closed at ${bar.close.toFixed(2)} > 5m RB High ${redBar5m.high.toFixed(2)}. Exited ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)}.`,
         symbol: activePos.symbol,
       });
       activePos = null;
       closedThisBar = true;
     }
 
-    // Closed-candle only tracking for prior Red Bar break (never unclosed wicks)
-    if (bar.close < redBar1m.low) {
+    // Closed-candle only tracking for prior 5-Min Red Bar break (never unclosed wicks)
+    if (bar.close < redBar5m.low) {
       brokeLowPreviously = true;
     }
-    if (bar.close > redBar1m.high) {
+    if (bar.close > redBar5m.high) {
       brokeHighPreviously = true;
     }
 
-    // Rule 5: Liquidity Sweep & Reversal Flip Detection (requires Spot + Option closed candle confirmation)
+    // Match SpotChart.tsx SMA 30/31 cloud color exactly:
+    // Green (Bullish): sma30 >= sma31 -> CE only (block PE)
+    // Red (Bearish): sma30 < sma31 -> PE only (block CE)
+    const smaBullish = bar.sma30 >= bar.sma31;
+    const smaBearish = bar.sma30 < bar.sma31;
+
+    // Rule 5: Liquidity Sweep & Reversal Flip Detection against 5m Red Bar Mid (Spot + Option closed premium above 5m Opt RB Mid)
+    const ceSweepOptConfirm = getOptionCloseConfirmation(selectedStrikes.ceSymbol, 'CE', bar, 'SWEEP');
     if (
       brokeLowPreviously &&
       !sweepAlertFired &&
-      bar.close > redBar1m.mid &&
-      isClosedOptionConfirmed(selectedStrikes.ceSymbol, bar)
+      bar.close > redBar5m.mid &&
+      ceSweepOptConfirm.confirmed
     ) {
       sweepAlertFired = true;
       if (activePos && activePos.side === 'PE') {
         const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
-        logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
+        logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, '5m Liquidity Sweep Reversal Exit');
         alerts.unshift({
           id: `${bar.timeStr}-EXIT-PE`,
           timeStr: bar.timeStr,
           category: 'EXIT',
           title: `Exit Losing Leg: ${activePos.symbol}`,
-          detail: `Closed ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)} on Bullish Liquidity Sweep.`,
+          detail: `Closed ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)} on Bullish 5m Liquidity Sweep.`,
           symbol: activePos.symbol,
         });
         activePos = null;
       }
 
       if (canOpenNewTrade()) {
-        const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
-        ceArmed = false;
-        activePos = openPosition(
-          'CE',
-          selectedStrikes.ceSymbol,
-          bar,
-          `Closed Spot (${bar.close.toFixed(2)} > Mid ${redBar1m.mid.toFixed(2)}) & closed CE candle green confirmed (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
-          'LIQUIDITY SWEEP REVERSAL ALERT (CE FLIP)',
-          'SWEEP',
-          flipLots
-        );
+        if (smaBullish) {
+          const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+          ceArmed = false;
+          ceCloudBlockLogged = false;
+          ceOptCloseWaitLogged = false;
+          activePos = openPosition(
+            'CE',
+            selectedStrikes.ceSymbol,
+            bar,
+            `Closed Spot (${bar.close.toFixed(2)} > 5m Mid ${redBar5m.mid.toFixed(2)}), ${ceSweepOptConfirm.reason} & SMA 30/31 Green · ${get1mConfirmText('CE', bar.close)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+            'LIQUIDITY SWEEP REVERSAL ALERT (CE FLIP)',
+            'SWEEP',
+            flipLots
+          );
+        } else {
+          alerts.unshift({
+            id: `${bar.timeStr}-CE-FLIP-SMA-BLOCK`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: 'CE Flip Blocked (Bearish Red SMA 30/31)',
+            detail: `SMA-30 (${bar.sma30.toFixed(2)}) < SMA-31 (${bar.sma31.toFixed(2)}). Skipped counter-trend CE flip despite 5m bullish sweep.`,
+          });
+        }
       }
       continue;
     }
 
+    const peSweepOptConfirm = getOptionCloseConfirmation(selectedStrikes.peSymbol, 'PE', bar, 'SWEEP');
     if (
       brokeHighPreviously &&
       !sweepAlertFired &&
-      bar.close < redBar1m.mid &&
-      isClosedOptionConfirmed(selectedStrikes.peSymbol, bar)
+      bar.close < redBar5m.mid &&
+      peSweepOptConfirm.confirmed
     ) {
       sweepAlertFired = true;
       if (activePos && activePos.side === 'CE') {
         const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
-        logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, 'Liquidity Sweep Reversal Exit');
+        logTrade(activePos, bar.timeStr, exitLtp, activePos.remainingLots, '5m Liquidity Sweep Reversal Exit');
         alerts.unshift({
           id: `${bar.timeStr}-EXIT-CE`,
           timeStr: bar.timeStr,
           category: 'EXIT',
           title: `Exit Losing Leg: ${activePos.symbol}`,
-          detail: `Closed ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)} on Bearish Liquidity Sweep.`,
+          detail: `Closed ${activePos.remainingLots} lots @ ₹${exitLtp.toFixed(2)} on Bearish 5m Liquidity Sweep.`,
           symbol: activePos.symbol,
         });
         activePos = null;
       }
 
       if (canOpenNewTrade()) {
-        const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
-        peArmed = false;
-        activePos = openPosition(
-          'PE',
-          selectedStrikes.peSymbol,
-          bar,
-          `Closed Spot (${bar.close.toFixed(2)} < Mid ${redBar1m.mid.toFixed(2)}) & closed PE candle green confirmed (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
-          'LIQUIDITY SWEEP REVERSAL ALERT (PE FLIP)',
-          'SWEEP',
-          flipLots
-        );
+        if (smaBearish) {
+          const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
+          peArmed = false;
+          peCloudBlockLogged = false;
+          peOptCloseWaitLogged = false;
+          activePos = openPosition(
+            'PE',
+            selectedStrikes.peSymbol,
+            bar,
+            `Closed Spot (${bar.close.toFixed(2)} < 5m Mid ${redBar5m.mid.toFixed(2)}), ${peSweepOptConfirm.reason} & SMA 30/31 Red · ${get1mConfirmText('PE', bar.close)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+            'LIQUIDITY SWEEP REVERSAL ALERT (PE FLIP)',
+            'SWEEP',
+            flipLots
+          );
+        } else {
+          alerts.unshift({
+            id: `${bar.timeStr}-PE-FLIP-SMA-BLOCK`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: 'PE Flip Blocked (Bullish Green SMA 30/31)',
+            detail: `SMA-30 (${bar.sma30.toFixed(2)}) >= SMA-31 (${bar.sma31.toFixed(2)}). Skipped counter-trend PE flip despite 5m bearish sweep.`,
+          });
+        }
       }
       continue;
     }
 
-    // Re-arm PE/CE only if Spot closes back inside or across the Red Bar boundary
-    if (bar.close >= redBar1m.low) {
+    // Re-arm PE/CE only if Spot closes back inside or across the 5m Red Bar boundary
+    if (bar.close >= redBar5m.low) {
       peArmed = true;
+      peCloudBlockLogged = false;
+      peOptCloseWaitLogged = false;
+    } else if (smaBearish) {
+      peCloudBlockLogged = false;
     }
-    if (bar.close <= redBar1m.high) {
+    if (bar.close <= redBar5m.high) {
       ceArmed = true;
+      ceCloudBlockLogged = false;
+      ceOptCloseWaitLogged = false;
+    } else if (smaBullish) {
+      ceCloudBlockLogged = false;
     }
 
-    // Rule 4: Standard Closed-Candle Entry Signals (require both Spot AND Option closed-candle confirmation)
+    // Rule 4: Standard Closed-Candle Entry Signals (Spot >/< 5m RB + Option CLOSED above 5m Opt RB High + SMA 30/31 aligned)
     if (!activePos && !closedThisBar && canOpenNewTrade()) {
-      if (
-        peArmed &&
-        bar.close < redBar1m.low &&
-        isClosedOptionConfirmed(selectedStrikes.peSymbol, bar)
-      ) {
-        peArmed = false;
-        activePos = openPosition(
-          'PE',
-          selectedStrikes.peSymbol,
-          bar,
-          `Closed 1m Spot (${bar.close.toFixed(2)} < RB Low ${redBar1m.low.toFixed(2)}) & closed PE candle green confirmed`,
-          'PE BUY SIGNAL',
-          'SIGNAL'
-        );
-      } else if (
-        ceArmed &&
-        bar.close > redBar1m.high &&
-        isClosedOptionConfirmed(selectedStrikes.ceSymbol, bar)
-      ) {
-        ceArmed = false;
-        activePos = openPosition(
-          'CE',
-          selectedStrikes.ceSymbol,
-          bar,
-          `Closed 1m Spot (${bar.close.toFixed(2)} > RB High ${redBar1m.high.toFixed(2)}) & closed CE candle green confirmed`,
-          'CE BUY SIGNAL',
-          'SIGNAL'
-        );
+      if (peArmed && bar.close < redBar5m.low) {
+        const peOptConfirm = getOptionCloseConfirmation(selectedStrikes.peSymbol, 'PE', bar, 'ENTRY');
+        if (!smaBearish) {
+          if (!peCloudBlockLogged) {
+            peCloudBlockLogged = true;
+            alerts.unshift({
+              id: `${bar.timeStr}-PE-SMA-BLOCK`,
+              timeStr: bar.timeStr,
+              category: 'INFO',
+              title: 'PE Entry Blocked (Bullish Green SMA 30/31)',
+              detail: `SMA-30 (${bar.sma30.toFixed(2)}) >= SMA-31 (${bar.sma31.toFixed(2)}). Waiting for bearish red cloud before PE entry.`,
+            });
+          }
+        } else if (peOptConfirm.confirmed) {
+          peArmed = false;
+          peCloudBlockLogged = false;
+          peOptCloseWaitLogged = false;
+          activePos = openPosition(
+            'PE',
+            selectedStrikes.peSymbol,
+            bar,
+            `Closed Spot (${bar.close.toFixed(2)} < 5m RB Low ${redBar5m.low.toFixed(2)}), ${peOptConfirm.reason} & SMA 30/31 Red · ${get1mConfirmText('PE', bar.close)}`,
+            'PE BUY SIGNAL',
+            'SIGNAL'
+          );
+        } else if (!peOptCloseWaitLogged) {
+          peOptCloseWaitLogged = true;
+          alerts.unshift({
+            id: `${bar.timeStr}-PE-OPT-CLOSE-WAIT`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: 'PE Waiting: Option Close Below Trigger',
+            detail: `${peOptConfirm.reason}. Candle closing strictly above option price level is required before PE entry.`,
+            symbol: selectedStrikes.peSymbol,
+          });
+        }
+      } else if (ceArmed && bar.close > redBar5m.high) {
+        const ceOptConfirm = getOptionCloseConfirmation(selectedStrikes.ceSymbol, 'CE', bar, 'ENTRY');
+        if (!smaBullish) {
+          if (!ceCloudBlockLogged) {
+            ceCloudBlockLogged = true;
+            alerts.unshift({
+              id: `${bar.timeStr}-CE-SMA-BLOCK`,
+              timeStr: bar.timeStr,
+              category: 'INFO',
+              title: 'CE Entry Blocked (Bearish Red SMA 30/31)',
+              detail: `SMA-30 (${bar.sma30.toFixed(2)}) < SMA-31 (${bar.sma31.toFixed(2)}). Waiting for bullish green cloud before CE entry.`,
+            });
+          }
+        } else if (ceOptConfirm.confirmed) {
+          ceArmed = false;
+          ceCloudBlockLogged = false;
+          ceOptCloseWaitLogged = false;
+          activePos = openPosition(
+            'CE',
+            selectedStrikes.ceSymbol,
+            bar,
+            `Closed Spot (${bar.close.toFixed(2)} > 5m RB High ${redBar5m.high.toFixed(2)}), ${ceOptConfirm.reason} & SMA 30/31 Green · ${get1mConfirmText('CE', bar.close)}`,
+            'CE BUY SIGNAL',
+            'SIGNAL'
+          );
+        } else if (!ceOptCloseWaitLogged) {
+          ceOptCloseWaitLogged = true;
+          alerts.unshift({
+            id: `${bar.timeStr}-CE-OPT-CLOSE-WAIT`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: 'CE Waiting: Option Close Below Trigger',
+            detail: `${ceOptConfirm.reason}. Candle closing strictly above option price level is required before CE entry.`,
+            symbol: selectedStrikes.ceSymbol,
+          });
+        }
       }
     }
   }
@@ -1512,7 +1683,8 @@ export function runSimulationUpToStep(
       side === 'CE'
         ? selectedStrikes?.ceSymbol ?? `${params.expiryPrefix}${strike}CE`
         : selectedStrikes?.peSymbol ?? `${params.expiryPrefix}${strike}PE`;
-    return visibleSession.map((b) => {
+
+    const rawSession: OptionCandle[] = visibleSession.map((b) => {
       const realTuple = getRealOptTuple(sym, b.timeStr);
       if (realTuple && realTuple[3] > 0) {
         return {
@@ -1540,6 +1712,33 @@ export function runSimulationUpToStep(
         low: Math.min(o, c, p1, p2),
         close: c,
         isClosed: true,
+      };
+    });
+
+    // Seed option SMA-30/31 with warm-up bars shifted smoothly to session open so early-morning cloud has real polarity
+    const warmupSpot = allCandles.slice(0, warmupCount);
+    const warmupOptRaw = warmupSpot.map((wb) =>
+      getCalibratedGreeks(wb.close, strike, side, wb.timeStr).price
+    );
+    const anchorOffset =
+      rawSession.length > 0 && warmupOptRaw.length > 0
+        ? rawSession[0].open - warmupOptRaw[warmupOptRaw.length - 1]
+        : 0;
+    const closeWin: number[] = warmupOptRaw
+      .slice(-35)
+      .map((px) => Math.max(0.5, px + anchorOffset));
+
+    return rawSession.map((bar) => {
+      closeWin.push(bar.close);
+      if (closeWin.length > 35) closeWin.shift();
+      const w30 = closeWin.slice(-30);
+      const w31 = closeWin.slice(-31);
+      const sma30 = round2(w30.reduce((acc, v) => acc + v, 0) / w30.length);
+      const sma31 = round2(w31.reduce((acc, v) => acc + v, 0) / w31.length);
+      return {
+        ...bar,
+        sma30,
+        sma31,
       };
     });
   };

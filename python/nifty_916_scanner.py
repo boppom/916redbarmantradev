@@ -477,6 +477,9 @@ class TrialDataProvider(DataProvider):
         bars = self._option_bars_history.get(strike_symbol, [])
         return bars[-1]["low"] if bars else None
 
+    def get_option_bar_history(self, strike_symbol: str) -> List[Dict[str, object]]:
+        return list(self._option_bars_history.get(strike_symbol, []))
+
     def get_option_chain(self, symbol: str) -> pd.DataFrame:
         candles = self.get_spot_candles(symbol, "1")
         if candles.empty:
@@ -799,6 +802,10 @@ class Strategy916Scanner:
         self.sweep_alert_fired: bool = False
         self._pe_armed: bool = True
         self._ce_armed: bool = True
+        self._pe_cloud_block_logged: bool = False
+        self._ce_cloud_block_logged: bool = False
+        self._pe_opt_wait_logged: bool = False
+        self._ce_opt_wait_logged: bool = False
 
         self.active_position: Optional[ActivePosition] = None
         self.closed_trades: List[Dict[str, object]] = []
@@ -1051,6 +1058,8 @@ class Strategy916Scanner:
                     mid=round((float(row["high"]) + float(row["low"])) / 2.0, 2),
                 )
                 self.alerts.emit_red_bar_lock(self.red_bar_5m)
+                if self.selected_strikes is None:
+                    self._select_40_rupee_strikes(str(row["time_str"]))
                 break
 
     def evaluate_latest_closed_candle(self) -> None:
@@ -1083,6 +1092,11 @@ class Strategy916Scanner:
         c = float(latest["close"])
         sma_30 = float(latest["sma_30"])
         sma_31 = float(latest["sma_31"])
+        # Match SpotChart.tsx SMA 30/31 cloud color:
+        # Green (Bullish): sma_30 >= sma_31 -> CE only (block PE)
+        # Red (Bearish): sma_30 < sma_31 -> PE only (block CE)
+        sma_bullish = sma_30 >= sma_31
+        sma_bearish = sma_30 < sma_31
 
         # Rule 1: Market Open Filter — strictly ignore 09:15:00 candle
         if t_str == "09:15":
@@ -1097,11 +1111,11 @@ class Strategy916Scanner:
         # Rule 6 (Secondary): Check 5-minute First Red Bar (>= 09:20)
         self._update_5m_red_bar()
 
-        # Rule 2 & 3: First Red Bar Detection (09:16 IST onwards) + ₹40 Strike Selection
+        # Track 1-Min First Red Bar (09:16 IST onwards) strictly for confirmation display + initial ₹40 strike lock
         if self.red_bar_1m is None:
             if c < o:
                 self.red_bar_1m = RedBarReference(
-                    timeframe="1-MIN",
+                    timeframe="1-MIN (CONFIRM)",
                     bar_time=t_str,
                     open=o,
                     high=h,
@@ -1110,29 +1124,114 @@ class Strategy916Scanner:
                     mid=round((h + l) / 2.0, 2),
                 )
                 self.alerts.emit_red_bar_lock(self.red_bar_1m)
-                self._select_40_rupee_strikes(t_str)
+                if self.selected_strikes is None:
+                    self._select_40_rupee_strikes(t_str)
             else:
                 self.alerts.emit_info(
                     t_str,
-                    f"Scanning for 1m First Red Bar... (Green Candle O:{o:.2f} C:{c:.2f})",
+                    f"Scanning for 1m confirm / 5m Red Bar... (Green Candle O:{o:.2f} C:{c:.2f})",
                 )
             return
 
         # Manage any open option position first (SL / Target 1 / Target 2)
         closed_this_bar = self._manage_active_position(t_str, c, sma_30, sma_31)
 
-        if self.selected_strikes is None:
+        # Wait for both selected strikes AND primary 5-Min First Red Bar (>= 09:20) before entries/exits/sweeps
+        if self.selected_strikes is None or self.red_bar_5m is None:
             return
 
-        # Track whether Spot previously breached Red Bar High or Low
-        if c < self.red_bar_1m.low or l < self.red_bar_1m.low:
+        def _confirm_1m(side: str, close_px: float) -> str:
+            if self.red_bar_1m is None:
+                return "1m RB: pending"
+            if side == "CE":
+                if close_px > self.red_bar_1m.high:
+                    return f"1m RB Confirm ✓ (Close > 1m H {self.red_bar_1m.high:.2f})"
+                if close_px > self.red_bar_1m.mid:
+                    return f"1m RB Confirm (Close > 1m Mid {self.red_bar_1m.mid:.2f})"
+                return f"1m RB Info (Close <= 1m Mid {self.red_bar_1m.mid:.2f})"
+            if close_px < self.red_bar_1m.low:
+                return f"1m RB Confirm ✓ (Close < 1m L {self.red_bar_1m.low:.2f})"
+            if close_px < self.red_bar_1m.mid:
+                return f"1m RB Confirm (Close < 1m Mid {self.red_bar_1m.mid:.2f})"
+            return f"1m RB Info (Close >= 1m Mid {self.red_bar_1m.mid:.2f})"
+
+        # Opposite 5-Min Red-Bar boundary invalidation on closed candle
+        if self.active_position and self.active_position.side == "CE" and c < self.red_bar_5m.low:
+            exit_ltp = self.provider.get_option_ltp(self.active_position.symbol)
+            self._log_trade_to_csv(
+                self.active_position,
+                t_str,
+                exit_ltp,
+                self.active_position.remaining_lots,
+                "Opposite 5m Red Bar Low Breakdown Exit",
+            )
+            self.alerts.emit_info(
+                t_str,
+                f"EXIT CE (Closed Below 5m RB Low {self.red_bar_5m.low:.2f}): {self.active_position.symbol} @ ₹{exit_ltp:.2f}",
+            )
+            self.active_position = None
+            closed_this_bar = True
+        elif self.active_position and self.active_position.side == "PE" and c > self.red_bar_5m.high:
+            exit_ltp = self.provider.get_option_ltp(self.active_position.symbol)
+            self._log_trade_to_csv(
+                self.active_position,
+                t_str,
+                exit_ltp,
+                self.active_position.remaining_lots,
+                "Opposite 5m Red Bar High Breakout Exit",
+            )
+            self.alerts.emit_info(
+                t_str,
+                f"EXIT PE (Closed Above 5m RB High {self.red_bar_5m.high:.2f}): {self.active_position.symbol} @ ₹{exit_ltp:.2f}",
+            )
+            self.active_position = None
+            closed_this_bar = True
+
+        # Track whether Spot previously closed outside 5m Red Bar High or Low
+        if c < self.red_bar_5m.low:
             self.broke_low_previously = True
-        if c > self.red_bar_1m.high or h > self.red_bar_1m.high:
+        if c > self.red_bar_5m.high:
             self.broke_high_previously = True
 
-        # Rule 5: Liquidity Sweep & Reversal Flip Detection
-        # Bullish sweep: previously broke red_bar_low, now closes back strictly above red_bar_mid
-        if self.broke_low_previously and not self.sweep_alert_fired and c > self.red_bar_1m.mid:
+        def _option_close_confirmed(symbol: str, mode: str) -> Tuple[bool, str]:
+            if not isinstance(self.provider, TrialDataProvider):
+                return True, "Option live feed active"
+            hist = [b for b in self.provider.get_option_bar_history(symbol) if str(b["time_str"]) >= "09:15"]
+            if not hist:
+                return False, "No closed option bar yet"
+            last = hist[-1]
+            opt_o = float(last["open"])
+            opt_c = float(last["close"])
+            if opt_c <= opt_o:
+                return False, f"Opt closed red (₹{opt_c:.2f} <= O ₹{opt_o:.2f})"
+            # Find first complete closed 5-min option Red Bar (>= 09:20)
+            buckets: Dict[str, List[Dict[str, object]]] = {}
+            for b in hist:
+                t = str(b["time_str"])
+                hh, mm = int(t[:2]), int(t[3:5])
+                bkey = f"{hh:02d}:{(mm // 5) * 5:02d}"
+                buckets.setdefault(bkey, []).append(b)
+            opt_rb5: Optional[Tuple[float, float]] = None
+            for bkey in sorted(buckets.keys()):
+                blist = buckets[bkey]
+                if bkey < "09:20" or len(blist) < 5:
+                    continue
+                if float(blist[-1]["close"]) < float(blist[0]["open"]):
+                    hi = max(float(x["high"]) for x in blist)
+                    lo = min(float(x["low"]) for x in blist)
+                    opt_rb5 = (hi, round((hi + lo) / 2.0, 2))
+                    break
+            if opt_rb5 is None:
+                return True, f"Opt closed green (₹{opt_c:.2f} > O ₹{opt_o:.2f})"
+            ref_level = opt_rb5[0] if mode == "ENTRY" else opt_rb5[1]
+            ref_label = "5m Opt RB High" if mode == "ENTRY" else "5m Opt RB Mid"
+            if opt_c > ref_level:
+                return True, f"Opt Close ₹{opt_c:.2f} > {ref_label} ₹{ref_level:.2f}"
+            return False, f"Opt Close ₹{opt_c:.2f} <= {ref_label} ₹{ref_level:.2f}"
+
+        # Rule 5: Liquidity Sweep & Reversal Flip Detection against 5m Red Bar Mid (+ closed option premium check)
+        ce_sweep_ok, ce_sweep_note = _option_close_confirmed(self.selected_strikes.ce_symbol, "SWEEP")
+        if self.broke_low_previously and not self.sweep_alert_fired and c > self.red_bar_5m.mid and ce_sweep_ok:
             self.sweep_alert_fired = True
             if self.active_position and self.active_position.side == "PE":
                 exit_ltp = self.provider.get_option_ltp(self.active_position.symbol)
@@ -1141,31 +1240,40 @@ class Strategy916Scanner:
                     t_str,
                     exit_ltp,
                     self.active_position.remaining_lots,
-                    "Liquidity Sweep Reversal Exit",
+                    "5m Liquidity Sweep Reversal Exit",
                 )
                 self.alerts.emit_info(
                     t_str,
-                    f"EXIT LOSING PE LEG: {self.active_position.symbol} @ ₹{exit_ltp:.2f} (Bullish Sweep Flip)",
+                    f"EXIT LOSING PE LEG: {self.active_position.symbol} @ ₹{exit_ltp:.2f} (Bullish 5m Sweep Flip)",
                 )
                 self.active_position = None
 
-            flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
-            self._ce_armed = False
-            self._open_position(
-                side="CE",
-                symbol=self.selected_strikes.ce_symbol,
-                time_str=t_str,
-                spot_close=c,
-                sma_30=sma_30,
-                sma_31=sma_31,
-                reason=f"Spot swept below {self.red_bar_1m.low:.2f} then closed above Mid {self.red_bar_1m.mid:.2f} (2xFlip={self.config.enable_2x_flip})",
-                alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BULLISH CE FLIP)",
-                lots_override=flip_lots,
-            )
+            if sma_bullish:
+                flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
+                self._ce_armed = False
+                self._ce_cloud_block_logged = False
+                self._ce_opt_wait_logged = False
+                self._open_position(
+                    side="CE",
+                    symbol=self.selected_strikes.ce_symbol,
+                    time_str=t_str,
+                    spot_close=c,
+                    sma_30=sma_30,
+                    sma_31=sma_31,
+                    reason=f"Spot swept below 5m RB {self.red_bar_5m.low:.2f} then closed above 5m Mid {self.red_bar_5m.mid:.2f} | {ce_sweep_note} | {_confirm_1m('CE', c)} (2xFlip={self.config.enable_2x_flip})",
+                    alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BULLISH CE FLIP)",
+                    lots_override=flip_lots,
+                )
+            else:
+                self.alerts.emit_info(
+                    t_str,
+                    f"CE FLIP BLOCKED (Bearish Red SMA 30/31): SMA-30 ({sma_30:.2f}) < SMA-31 ({sma_31:.2f}). No counter-trend CE entry.",
+                )
             return
 
-        # Bearish sweep: previously broke red_bar_high, now closes back strictly below red_bar_mid
-        if self.broke_high_previously and not self.sweep_alert_fired and c < self.red_bar_1m.mid:
+        # Bearish sweep: previously broke 5m red_bar_high, now closes back strictly below 5m red_bar_mid
+        pe_sweep_ok, pe_sweep_note = _option_close_confirmed(self.selected_strikes.pe_symbol, "SWEEP")
+        if self.broke_high_previously and not self.sweep_alert_fired and c < self.red_bar_5m.mid and pe_sweep_ok:
             self.sweep_alert_fired = True
             if self.active_position and self.active_position.side == "CE":
                 exit_ltp = self.provider.get_option_ltp(self.active_position.symbol)
@@ -1174,39 +1282,19 @@ class Strategy916Scanner:
                     t_str,
                     exit_ltp,
                     self.active_position.remaining_lots,
-                    "Liquidity Sweep Reversal Exit",
+                    "5m Liquidity Sweep Reversal Exit",
                 )
                 self.alerts.emit_info(
                     t_str,
-                    f"EXIT LOSING CE LEG: {self.active_position.symbol} @ ₹{exit_ltp:.2f} (Bearish Sweep Flip)",
+                    f"EXIT LOSING CE LEG: {self.active_position.symbol} @ ₹{exit_ltp:.2f} (Bearish 5m Sweep Flip)",
                 )
                 self.active_position = None
 
-            flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
-            self._pe_armed = False
-            self._open_position(
-                side="PE",
-                symbol=self.selected_strikes.pe_symbol,
-                time_str=t_str,
-                spot_close=c,
-                sma_30=sma_30,
-                sma_31=sma_31,
-                reason=f"Spot swept above {self.red_bar_1m.high:.2f} then closed below Mid {self.red_bar_1m.mid:.2f} (2xFlip={self.config.enable_2x_flip})",
-                alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BEARISH PE FLIP)",
-                lots_override=flip_lots,
-            )
-            return
-
-        # Re-arm PE/CE only if Spot closes back inside or across the Red Bar boundary
-        if c >= self.red_bar_1m.low:
-            self._pe_armed = True
-        if c <= self.red_bar_1m.high:
-            self._ce_armed = True
-
-        # Rule 4: Standard Closed-Candle Entry Signals (fresh break only, never on exit candle)
-        if self.active_position is None and not closed_this_bar:
-            if self._pe_armed and c < self.red_bar_1m.low:
+            if sma_bearish:
+                flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
                 self._pe_armed = False
+                self._pe_cloud_block_logged = False
+                self._pe_opt_wait_logged = False
                 self._open_position(
                     side="PE",
                     symbol=self.selected_strikes.pe_symbol,
@@ -1214,21 +1302,91 @@ class Strategy916Scanner:
                     spot_close=c,
                     sma_30=sma_30,
                     sma_31=sma_31,
-                    reason=f"1m Spot closed ({c:.2f}) strictly below 1m Red Bar Low ({self.red_bar_1m.low:.2f})",
-                    alert_type="PE BUY SIGNAL",
+                    reason=f"Spot swept above 5m RB {self.red_bar_5m.high:.2f} then closed below 5m Mid {self.red_bar_5m.mid:.2f} | {pe_sweep_note} | {_confirm_1m('PE', c)} (2xFlip={self.config.enable_2x_flip})",
+                    alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BEARISH PE FLIP)",
+                    lots_override=flip_lots,
                 )
-            elif self._ce_armed and c > self.red_bar_1m.high:
-                self._ce_armed = False
-                self._open_position(
-                    side="CE",
-                    symbol=self.selected_strikes.ce_symbol,
-                    time_str=t_str,
-                    spot_close=c,
-                    sma_30=sma_30,
-                    sma_31=sma_31,
-                    reason=f"1m Spot closed ({c:.2f}) strictly above 1m Red Bar High ({self.red_bar_1m.high:.2f})",
-                    alert_type="CE BUY SIGNAL",
+            else:
+                self.alerts.emit_info(
+                    t_str,
+                    f"PE FLIP BLOCKED (Bullish Green SMA 30/31): SMA-30 ({sma_30:.2f}) >= SMA-31 ({sma_31:.2f}). No counter-trend PE entry.",
                 )
+            return
+
+        # Re-arm PE/CE only if Spot closes back inside or across the 5m Red Bar boundary
+        if c >= self.red_bar_5m.low:
+            self._pe_armed = True
+            self._pe_cloud_block_logged = False
+            self._pe_opt_wait_logged = False
+        elif sma_bearish:
+            self._pe_cloud_block_logged = False
+        if c <= self.red_bar_5m.high:
+            self._ce_armed = True
+            self._ce_cloud_block_logged = False
+            self._ce_opt_wait_logged = False
+        elif sma_bullish:
+            self._ce_cloud_block_logged = False
+
+        # Rule 4: Standard Closed-Candle Entry Signals (Spot 5m RB + Option CLOSED above 5m Opt RB High + SMA 30/31)
+        if self.active_position is None and not closed_this_bar:
+            if self._pe_armed and c < self.red_bar_5m.low:
+                pe_ok, pe_note = _option_close_confirmed(self.selected_strikes.pe_symbol, "ENTRY")
+                if not sma_bearish:
+                    if not self._pe_cloud_block_logged:
+                        self._pe_cloud_block_logged = True
+                        self.alerts.emit_info(
+                            t_str,
+                            f"PE ENTRY BLOCKED (Bullish Green SMA 30/31): SMA-30 ({sma_30:.2f}) >= SMA-31 ({sma_31:.2f}). Waiting for cloud alignment.",
+                        )
+                elif pe_ok:
+                    self._pe_armed = False
+                    self._pe_cloud_block_logged = False
+                    self._pe_opt_wait_logged = False
+                    self._open_position(
+                        side="PE",
+                        symbol=self.selected_strikes.pe_symbol,
+                        time_str=t_str,
+                        spot_close=c,
+                        sma_30=sma_30,
+                        sma_31=sma_31,
+                        reason=f"Spot closed ({c:.2f}) strictly below 5m Red Bar Low ({self.red_bar_5m.low:.2f}) | {pe_note} | {_confirm_1m('PE', c)}",
+                        alert_type="PE BUY SIGNAL",
+                    )
+                elif not self._pe_opt_wait_logged:
+                    self._pe_opt_wait_logged = True
+                    self.alerts.emit_info(
+                        t_str,
+                        f"PE WAITING (Option Close Required): {pe_note}.",
+                    )
+            elif self._ce_armed and c > self.red_bar_5m.high:
+                ce_ok, ce_note = _option_close_confirmed(self.selected_strikes.ce_symbol, "ENTRY")
+                if not sma_bullish:
+                    if not self._ce_cloud_block_logged:
+                        self._ce_cloud_block_logged = True
+                        self.alerts.emit_info(
+                            t_str,
+                            f"CE ENTRY BLOCKED (Bearish Red SMA 30/31): SMA-30 ({sma_30:.2f}) < SMA-31 ({sma_31:.2f}). Waiting for cloud alignment.",
+                        )
+                elif ce_ok:
+                    self._ce_armed = False
+                    self._ce_cloud_block_logged = False
+                    self._ce_opt_wait_logged = False
+                    self._open_position(
+                        side="CE",
+                        symbol=self.selected_strikes.ce_symbol,
+                        time_str=t_str,
+                        spot_close=c,
+                        sma_30=sma_30,
+                        sma_31=sma_31,
+                        reason=f"Spot closed ({c:.2f}) strictly above 5m Red Bar High ({self.red_bar_5m.high:.2f}) | {ce_note} | {_confirm_1m('CE', c)}",
+                        alert_type="CE BUY SIGNAL",
+                    )
+                elif not self._ce_opt_wait_logged:
+                    self._ce_opt_wait_logged = True
+                    self.alerts.emit_info(
+                        t_str,
+                        f"CE WAITING (Option Close Required): {ce_note}.",
+                    )
 
     def close_end_of_session(self) -> None:
         if self.active_position and self.active_position.is_open:

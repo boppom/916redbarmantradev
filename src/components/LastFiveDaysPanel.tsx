@@ -599,7 +599,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                     </div>
                     <div className="truncate">
                       {item.uniqueTradesCount} trade{item.uniqueTradesCount === 1 ? '' : 's'} ({item.winsCount}W/{item.lossesCount}L)
-                      {s.redBar1m ? ` · 1m RB ${s.redBar1m.barTime}` : ''}
+                      {s.redBar5m ? ` · 5m RB ${s.redBar5m.barTime}` : s.redBar1m ? ` · 1m ${s.redBar1m.barTime}` : ''}
                     </div>
                     {s.selectedStrikes && (
                       <div className="flex items-center justify-between gap-1 text-[10px]">
@@ -656,35 +656,11 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
           </button>
         </div>
 
-        {/* 4 Level Cards: 1m Spot RB, 5m Spot RB, Locked <40 Strikes, Day Net Result */}
+        {/* 4 Level Cards: 5m Spot RB (Entry/Exit), 1m Spot RB (Confirmation), Locked <40 Strikes, Day Net Result */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
-          <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3">
-            <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-              Spot 1-Min First Red Bar {snap.redBar1m ? `(${snap.redBar1m.barTime} IST)` : ''}
-            </div>
-            {snap.redBar1m ? (
-              <div className="mt-1.5 space-y-0.5">
-                <div className="flex justify-between">
-                  <span className="text-emerald-600 dark:text-emerald-400">High:</span>
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar1m.high.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-amber-600 dark:text-amber-400">Mid:</span>
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar1m.mid.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-rose-600 dark:text-rose-400">Low:</span>
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar1m.low.toFixed(2)}</span>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-1.5 text-slate-500">No 1m Red Bar formed</div>
-            )}
-          </div>
-
-          <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3">
-            <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-              Spot 5-Min First Red Bar {snap.redBar5m ? `(${snap.redBar5m.barTime} IST)` : ''}
+          <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-amber-300/70 dark:border-amber-700/50 p-3">
+            <div className="text-[11px] font-sans font-semibold text-amber-700 dark:text-amber-300">
+              5-Min Red Bar — Entry/Exit {snap.redBar5m ? `(${snap.redBar5m.barTime} IST)` : ''}
             </div>
             {snap.redBar5m ? (
               <div className="mt-1.5 space-y-0.5">
@@ -693,7 +669,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                   <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar5m.high.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-sky-600 dark:text-cyan-300">Mid:</span>
+                  <span className="text-amber-600 dark:text-amber-400">Mid:</span>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar5m.mid.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between">
@@ -703,6 +679,30 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
               </div>
             ) : (
               <div className="mt-1.5 text-slate-500">No 5m Red Bar formed</div>
+            )}
+          </div>
+
+          <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3">
+            <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+              1-Min Red Bar — Confirm Only {snap.redBar1m ? `(${snap.redBar1m.barTime} IST)` : ''}
+            </div>
+            {snap.redBar1m ? (
+              <div className="mt-1.5 space-y-0.5">
+                <div className="flex justify-between">
+                  <span className="text-emerald-600 dark:text-emerald-400">High:</span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar1m.high.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sky-600 dark:text-cyan-300">Mid:</span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar1m.mid.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-rose-600 dark:text-rose-400">Low:</span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">{snap.redBar1m.low.toFixed(2)}</span>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-1.5 text-slate-500">No 1m Red Bar formed</div>
             )}
           </div>
 

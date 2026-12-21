@@ -127,8 +127,8 @@ export const SpotChart: React.FC<SpotChartProps> = ({
     return base5m;
   }, [candles1m, candles5m, timeframe, runningBar]);
 
-  // Always show the 1m First Red Bar range (even on 5m Filter) since entries & sweeps follow the 1m Red Bar
-  const activeRedBar = redBar1m;
+  // Primary Entry/Exit box is the 5-Min First Red Bar (09:20+); 1-Min Red Bar is shown strictly for confirmation
+  const activeRedBar = redBar5m;
 
   const { minP, maxP } = useMemo(() => {
     const prices: number[] = [];
@@ -140,8 +140,8 @@ export const SpotChart: React.FC<SpotChartProps> = ({
     if (activeRedBar) {
       prices.push(activeRedBar.high, activeRedBar.low);
     }
-    if (timeframe === '5m' && redBar5m) {
-      prices.push(redBar5m.high, redBar5m.low);
+    if (redBar1m) {
+      prices.push(redBar1m.high, redBar1m.low);
     }
     if (prices.length === 0) return { minP: 25880, maxP: 26080 };
     const rawMin = Math.min(...prices);
@@ -450,79 +450,79 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </g>
           )}
 
-          {/* 5-Min First Red Bar High / Mid / Low Markers on 5m Filter (right-aligned so never overlaps 1m RB) */}
-          {timeframe === '5m' && redBar5m && (() => {
-            const rb5HighColor = isDark ? '#22d3ee' : '#0284c7';
-            const rb5MidColor = isDark ? '#c084fc' : '#7c3aed';
-            const rb5LowColor = isDark ? '#fb923c' : '#ea580c';
+          {/* 1-Min First Red Bar Confirmation Reference (right-aligned so never overlaps primary 5m RB) */}
+          {redBar1m && (() => {
+            const rb1HighColor = isDark ? '#22d3ee' : '#0284c7';
+            const rb1MidColor = isDark ? '#c084fc' : '#7c3aed';
+            const rb1LowColor = isDark ? '#fb923c' : '#ea580c';
             return (
               <g>
                 <rect
                   x={padLeft}
-                  y={yScale(redBar5m.high)}
+                  y={yScale(redBar1m.high)}
                   width={plotW}
-                  height={Math.max(2, yScale(redBar5m.low) - yScale(redBar5m.high))}
+                  height={Math.max(2, yScale(redBar1m.low) - yScale(redBar1m.high))}
                   fill="#0ea5e9"
                   fillOpacity={isDark ? '0.04' : '0.05'}
                 />
                 <line
                   x1={padLeft}
-                  y1={yScale(redBar5m.high)}
+                  y1={yScale(redBar1m.high)}
                   x2={width - padRight}
-                  y2={yScale(redBar5m.high)}
-                  stroke={rb5HighColor}
-                  strokeWidth="1.2"
-                  strokeDasharray="7 4"
+                  y2={yScale(redBar1m.high)}
+                  stroke={rb1HighColor}
+                  strokeWidth="1.15"
+                  strokeDasharray="6 4"
                 />
                 <text
                   x={width - padRight - 6}
-                  y={yScale(redBar5m.high) - 5}
+                  y={yScale(redBar1m.high) - 5}
                   textAnchor="end"
-                  fill={rb5HighColor}
-                  fontSize="10"
+                  fill={rb1HighColor}
+                  fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  5-MIN RB HIGH {redBar5m.high.toFixed(1)}
+                  1m CONFIRM H {redBar1m.high.toFixed(1)}
                 </text>
 
                 <line
                   x1={padLeft}
-                  y1={yScale(redBar5m.mid)}
+                  y1={yScale(redBar1m.mid)}
                   x2={width - padRight}
-                  y2={yScale(redBar5m.mid)}
-                  stroke={rb5MidColor}
-                  strokeWidth="1.05"
+                  y2={yScale(redBar1m.mid)}
+                  stroke={rb1MidColor}
+                  strokeWidth="1"
                   strokeDasharray="3 4"
                 />
                 <text
                   x={width - padRight - 6}
-                  y={yScale(redBar5m.mid) - 4}
+                  y={yScale(redBar1m.mid) - 4}
                   textAnchor="end"
-                  fill={rb5MidColor}
-                  fontSize="10"
+                  fill={rb1MidColor}
+                  fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  5m MID {redBar5m.mid.toFixed(1)}
+                  1m MID {redBar1m.mid.toFixed(1)}
                 </text>
 
                 <line
                   x1={padLeft}
-                  y1={yScale(redBar5m.low)}
+                  y1={yScale(redBar1m.low)}
                   x2={width - padRight}
-                  y2={yScale(redBar5m.low)}
-                  stroke={rb5LowColor}
-                  strokeWidth="1.2"
-                  strokeDasharray="7 4"
+                  y2={yScale(redBar1m.low)}
+                  stroke={rb1LowColor}
+                  strokeWidth="1.15"
+                  strokeDasharray="6 4"
                 />
                 <text
                   x={width - padRight - 6}
-                  y={yScale(redBar5m.low) + 12}
+                  y={yScale(redBar1m.low) + 12}
                   textAnchor="end"
-                  fill={rb5LowColor}
-                  fontSize="10"
+                  fill={rb1LowColor}
+                  fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  5-MIN RB LOW {redBar5m.low.toFixed(1)}
+                  1m CONFIRM L {redBar1m.low.toFixed(1)}
                 </text>
               </g>
             );
@@ -576,14 +576,14 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             const isLockedBar =
               !isIgnored0915 &&
               activeRedBar !== null &&
-              (timeframe === '1m'
+              (timeframe === '5m'
                 ? activeRedBar.barTime === bar.timeStr
-                : toFiveMinBucket(activeRedBar.barTime) === bar.timeStr);
+                : toFiveMinBucket(bar.timeStr) === activeRedBar.barTime);
             const isLocked5mBar =
               !isIgnored0915 &&
-              timeframe === '5m' &&
-              redBar5m !== null &&
-              redBar5m.barTime === bar.timeStr;
+              timeframe === '1m' &&
+              redBar1m !== null &&
+              redBar1m.barTime === bar.timeStr;
 
             const bodyTop = yScale(Math.max(bar.open, bar.close));
             const bodyBottom = yScale(Math.min(bar.open, bar.close));
@@ -784,13 +784,13 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             <span>09:15 (1m &amp; 5m): Hatched / Ignored</span>
             <span aria-hidden="true">·</span>
             <span className="text-amber-700 dark:text-amber-300">
-              Amber Box: 1m Red Bar Range
+              Amber Box: 5m Red Bar (Entry/Exit)
             </span>
-            {timeframe === '5m' && redBar5m && (
+            {redBar1m && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-sky-700 dark:text-cyan-300">
-                  5m RB ({redBar5m.barTime}): H {redBar5m.high.toFixed(0)} · M {redBar5m.mid.toFixed(0)} · L {redBar5m.low.toFixed(0)}
+                  1m Confirm ({redBar1m.barTime}): H {redBar1m.high.toFixed(0)} · M {redBar1m.mid.toFixed(0)} · L {redBar1m.low.toFixed(0)}
                 </span>
               </>
             )}
@@ -803,7 +803,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </span>
           </div>
           <span className="font-mono tabular-nums text-slate-500">
-            <span className="sm:hidden">Swipe chart ↔ · </span>Observe 5m · Entry 1m Closed Candle
+            <span className="sm:hidden">Swipe chart ↔ · </span>Entry/Exit: 5m Red Bar · Confirm: 1m Red Bar
           </span>
         </div>
       </div>
