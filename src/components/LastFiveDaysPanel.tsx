@@ -54,6 +54,25 @@ function formatInrSigned(val: number): string {
   return `${val >= 0 ? '+' : '-'}₹${abs}`;
 }
 
+function getEntryMomentumBadge(adx?: number, chop?: number): {
+  label: string;
+  className: string;
+} {
+  if (typeof adx !== 'number' || typeof chop !== 'number') {
+    return { label: '—', className: 'text-slate-400' };
+  }
+  if (chop > 61.8 || adx < 18) {
+    return { label: 'CHOPPY', className: 'text-rose-600 dark:text-rose-400 font-semibold' };
+  }
+  if (adx >= 25 && chop < 38.2) {
+    return { label: 'FAST MOVE', className: 'text-emerald-700 dark:text-emerald-400 font-semibold' };
+  }
+  if (adx >= 22 && chop < 50) {
+    return { label: 'TRENDING', className: 'text-sky-700 dark:text-sky-400 font-semibold' };
+  }
+  return { label: 'MODERATE', className: 'text-amber-700 dark:text-amber-300 font-semibold' };
+}
+
 export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, isDark }) => {
   const [days, setDays] = useState<RecentBacktestDayDto[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -263,6 +282,11 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       'pnl_points',
       'pnl_inr',
       'exit_reason',
+      'entry_atr14',
+      'entry_adx14',
+      'entry_plus_di14',
+      'entry_minus_di14',
+      'entry_chop14',
     ];
     const csvRows = consolidatedTrades.map(({ dateStr, weekday, vix, trade: t }) => [
       dateStr,
@@ -283,6 +307,11 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       t.pnlPoints.toFixed(2),
       t.pnlInr.toFixed(2),
       `"${t.exitReason.replace(/"/g, '""')}"`,
+      typeof t.entryAtr14 === 'number' ? t.entryAtr14.toFixed(2) : '',
+      typeof t.entryAdx14 === 'number' ? t.entryAdx14.toFixed(2) : '',
+      typeof t.entryPlusDi14 === 'number' ? t.entryPlusDi14.toFixed(2) : '',
+      typeof t.entryMinusDi14 === 'number' ? t.entryMinusDi14.toFixed(2) : '',
+      typeof t.entryChop14 === 'number' ? t.entryChop14.toFixed(2) : '',
     ]);
     const csv = [headers.join(','), ...csvRows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -366,6 +395,11 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       finalExitTime: string;
       finalExitPrice: number;
       finalReason: string;
+      entryAtr14?: number;
+      entryAdx14?: number;
+      entryPlusDi14?: number;
+      entryMinusDi14?: number;
+      entryChop14?: number;
     }> = [];
 
     for (const t of snap.closedTrades) {
@@ -396,6 +430,11 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
         finalExitTime: lastLeg.exitTime,
         finalExitPrice: lastLeg.exitPrice,
         finalReason: lastLeg.exitReason,
+        entryAtr14: t.entryAtr14,
+        entryAdx14: t.entryAdx14,
+        entryPlusDi14: t.entryPlusDi14,
+        entryMinusDi14: t.entryMinusDi14,
+        entryChop14: t.entryChop14,
       });
     }
     return list;
@@ -857,6 +896,51 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                     </div>
                   </div>
 
+                  {typeof st.entryAtr14 === 'number' &&
+                    typeof st.entryAdx14 === 'number' &&
+                    typeof st.entryChop14 === 'number' && (() => {
+                      const momTag = getEntryMomentumBadge(st.entryAdx14, st.entryChop14);
+                      return (
+                        <div className="mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-600 dark:text-slate-300">
+                            <span>
+                              ATR <strong className="text-slate-900 dark:text-slate-100">{st.entryAtr14.toFixed(1)}</strong>
+                            </span>
+                            <span
+                              className={
+                                st.entryAdx14 >= 25
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : st.entryAdx14 >= 20
+                                  ? 'text-sky-700 dark:text-sky-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }
+                            >
+                              ADX <strong>{st.entryAdx14.toFixed(1)}</strong>
+                              {typeof st.entryPlusDi14 === 'number' && typeof st.entryMinusDi14 === 'number' && (
+                                <span className="text-[10px] opacity-85">
+                                  {' '}(+{st.entryPlusDi14.toFixed(0)}/-{st.entryMinusDi14.toFixed(0)})
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={
+                                st.entryChop14 < 38.2
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : st.entryChop14 > 61.8
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-amber-700 dark:text-amber-300'
+                              }
+                            >
+                              CHOP <strong>{st.entryChop14.toFixed(1)}</strong>
+                            </span>
+                          </div>
+                          <span className={`text-[10px] tracking-wide font-sans ${momTag.className}`}>
+                            {momTag.label}
+                          </span>
+                        </div>
+                      );
+                    })()}
+
                   <div className="mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-sans text-slate-600 dark:text-slate-400">
                     <span>
                       Exit {st.finalExitTime} @ <strong className="font-mono text-slate-800 dark:text-slate-200">₹{st.finalExitPrice.toFixed(2)}</strong>
@@ -916,7 +1000,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                 : `${selectedResult.day.dateStr} Trade Executions (${snap.closedTrades.length} legs)`}
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Includes Entry, Exit, SL, T1 (1:2), T2 (1:3), Points, Capital Return %, and Exit Reason.
+              Includes Entry, Exit, SL, T1 (1:2), T2 (1:3), Entry Momentum (ATR · ADX · CHOP), Points, Capital Return %, and Exit Reason.
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md text-xs">
@@ -1011,6 +1095,23 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                           SL ₹{t.stopLoss.toFixed(1)} · T1 ₹{t.target1.toFixed(1)} · T2 ₹{t.target2.toFixed(1)}
                         </span>
                       </div>
+                      {typeof t.entryAtr14 === 'number' &&
+                        typeof t.entryAdx14 === 'number' &&
+                        typeof t.entryChop14 === 'number' && (
+                          <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                            <span>@Entry: ATR {t.entryAtr14.toFixed(1)}</span>
+                            <span>
+                              ADX {t.entryAdx14.toFixed(1)}
+                              {typeof t.entryPlusDi14 === 'number' && typeof t.entryMinusDi14 === 'number'
+                                ? ` (+${t.entryPlusDi14.toFixed(0)}/-${t.entryMinusDi14.toFixed(0)})`
+                                : ''}
+                            </span>
+                            <span>CHOP {t.entryChop14.toFixed(1)}</span>
+                            <span className={getEntryMomentumBadge(t.entryAdx14, t.entryChop14).className}>
+                              {getEntryMomentumBadge(t.entryAdx14, t.entryChop14).label}
+                            </span>
+                          </div>
+                        )}
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">{t.exitReason}</div>
                     </div>
                   );
@@ -1030,6 +1131,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                       <th className="py-2 px-3 text-right font-medium">Exit</th>
                       <th className="py-2 px-3 text-right font-medium">SL (Exit/Trail)</th>
                       <th className="py-2 px-3 text-right font-medium">T1 (1:2) / T2 (1:3)</th>
+                      <th className="py-2 px-3 text-left font-medium">Entry Mom (ATR · ADX · CHOP)</th>
                       <th className="py-2 px-3 text-right font-medium">Pts</th>
                       <th className="py-2 px-3 text-right font-medium">P&amp;L (₹ / %)</th>
                       <th className="py-2 px-3 text-left font-medium">Exit Reason</th>
@@ -1075,6 +1177,50 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                           </td>
                           <td className="py-2 px-3 text-right text-sky-700 dark:text-sky-400">
                             ₹{t.target1.toFixed(1)} / ₹{t.target2.toFixed(1)}
+                          </td>
+                          <td className="py-2 px-3 text-left whitespace-nowrap">
+                            {typeof t.entryAtr14 === 'number' &&
+                            typeof t.entryAdx14 === 'number' &&
+                            typeof t.entryChop14 === 'number' ? (() => {
+                              const tag = getEntryMomentumBadge(t.entryAdx14, t.entryChop14);
+                              return (
+                                <div className="leading-tight">
+                                  <div className="text-[11px] text-slate-700 dark:text-slate-300">
+                                    A:{t.entryAtr14.toFixed(1)}{' '}
+                                    <span
+                                      className={
+                                        t.entryAdx14 >= 25
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : t.entryAdx14 >= 20
+                                          ? 'text-sky-700 dark:text-sky-400'
+                                          : 'text-rose-600 dark:text-rose-400'
+                                      }
+                                    >
+                                      ADX:{t.entryAdx14.toFixed(1)}
+                                    </span>{' '}
+                                    <span
+                                      className={
+                                        t.entryChop14 < 38.2
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : t.entryChop14 > 61.8
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-amber-700 dark:text-amber-300'
+                                      }
+                                    >
+                                      C:{t.entryChop14.toFixed(1)}
+                                    </span>
+                                  </div>
+                                  <div className={`text-[10px] font-sans ${tag.className}`}>
+                                    {tag.label}
+                                    {typeof t.entryPlusDi14 === 'number' && typeof t.entryMinusDi14 === 'number'
+                                      ? ` · +${t.entryPlusDi14.toFixed(0)}/-${t.entryMinusDi14.toFixed(0)}`
+                                      : ''}
+                                  </div>
+                                </div>
+                              );
+                            })() : (
+                              <span className="text-slate-400">—</span>
+                            )}
                           </td>
                           <td
                             className={`py-2 px-3 text-right font-semibold ${

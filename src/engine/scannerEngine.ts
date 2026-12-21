@@ -122,6 +122,11 @@ export interface ActivePosition {
   riskPts: number;
   realizedPnl: number;
   unrealizedPnl: number;
+  entryAtr14?: number;
+  entryAdx14?: number;
+  entryPlusDi14?: number;
+  entryMinusDi14?: number;
+  entryChop14?: number;
 }
 
 export interface ClosedTrade {
@@ -140,6 +145,11 @@ export interface ClosedTrade {
   pnlPoints: number;
   pnlInr: number;
   exitReason: string;
+  entryAtr14?: number;
+  entryAdx14?: number;
+  entryPlusDi14?: number;
+  entryMinusDi14?: number;
+  entryChop14?: number;
 }
 
 export type AlertCategory = 'INFO' | 'LOCK' | 'STRIKE' | 'SIGNAL' | 'SWEEP' | 'TARGET' | 'EXIT';
@@ -1174,6 +1184,11 @@ export function runSimulationUpToStep(
       pnlPoints,
       pnlInr,
       exitReason,
+      entryAtr14: pos.entryAtr14,
+      entryAdx14: pos.entryAdx14,
+      entryPlusDi14: pos.entryPlusDi14,
+      entryMinusDi14: pos.entryMinusDi14,
+      entryChop14: pos.entryChop14,
     });
   };
 
@@ -1222,6 +1237,11 @@ export function runSimulationUpToStep(
       riskPts: risk,
       realizedPnl: 0,
       unrealizedPnl: 0,
+      entryAtr14: bar.atr14,
+      entryAdx14: bar.adx14,
+      entryPlusDi14: bar.plusDi14,
+      entryMinusDi14: bar.minusDi14,
+      entryChop14: bar.chop14,
     };
 
     alerts.unshift({
@@ -2204,6 +2224,11 @@ export function generateTradesCsv(trades: ClosedTrade[]): string {
     'pnl_points',
     'pnl_inr',
     'exit_reason',
+    'entry_atr14',
+    'entry_adx14',
+    'entry_plus_di14',
+    'entry_minus_di14',
+    'entry_chop14',
   ];
   const rows = trades.map((t) => [
     t.tradeId,
@@ -2221,6 +2246,11 @@ export function generateTradesCsv(trades: ClosedTrade[]): string {
     t.pnlPoints.toFixed(2),
     t.pnlInr.toFixed(2),
     `"${t.exitReason.replace(/"/g, '""')}"`,
+    typeof t.entryAtr14 === 'number' ? t.entryAtr14.toFixed(2) : '',
+    typeof t.entryAdx14 === 'number' ? t.entryAdx14.toFixed(2) : '',
+    typeof t.entryPlusDi14 === 'number' ? t.entryPlusDi14.toFixed(2) : '',
+    typeof t.entryMinusDi14 === 'number' ? t.entryMinusDi14.toFixed(2) : '',
+    typeof t.entryChop14 === 'number' ? t.entryChop14.toFixed(2) : '',
   ]);
   return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
 }

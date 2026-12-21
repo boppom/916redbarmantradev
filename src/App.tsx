@@ -111,14 +111,29 @@ export default function App() {
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
   const [showMobileControls, setShowMobileControls] = useState<boolean>(false);
 
+  const hasSavedManualLotSizeRef = useRef<boolean>(false);
+
   const [params, setParams] = useState<StrategyParams>(() => {
     let savedMaxRiskPts = 15;
+    let savedLots = 3;
+    let savedLotSize = 65;
     if (typeof window !== 'undefined') {
       try {
-        const raw = window.localStorage.getItem('nifty916-sl-risk-pts-v1');
-        const parsed = raw !== null ? Number(raw) : NaN;
-        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
-          savedMaxRiskPts = parsed;
+        const rawSl = window.localStorage.getItem('nifty916-sl-risk-pts-v1');
+        const parsedSl = rawSl !== null ? Number(rawSl) : NaN;
+        if (Number.isFinite(parsedSl) && parsedSl >= 1 && parsedSl <= 100) {
+          savedMaxRiskPts = parsedSl;
+        }
+        const rawLots = window.localStorage.getItem('nifty916-lots-v1');
+        const parsedLots = rawLots !== null ? Number(rawLots) : NaN;
+        if (Number.isInteger(parsedLots) && parsedLots >= 1 && parsedLots <= 50) {
+          savedLots = parsedLots;
+        }
+        const rawLotSize = window.localStorage.getItem('nifty916-lot-size-v1');
+        const parsedLotSize = rawLotSize !== null ? Number(rawLotSize) : NaN;
+        if (Number.isInteger(parsedLotSize) && parsedLotSize >= 1 && parsedLotSize <= 500) {
+          savedLotSize = parsedLotSize;
+          hasSavedManualLotSizeRef.current = true;
         }
       } catch {
         // ignore storage errors
@@ -126,8 +141,8 @@ export default function App() {
     }
     return {
       expiryPrefix: initialExpiry.prefix,
-      lotSize: 65,
-      lots: 3,
+      lotSize: savedLotSize,
+      lots: savedLots,
       maxRiskPts: savedMaxRiskPts,
       enable2xFlip: false,
       enableLastLotTsl: true,
@@ -138,13 +153,18 @@ export default function App() {
     };
   });
 
-  const [lotsDraft, setLotsDraft] = useState<string>('3');
-  const [lotSizeDraft, setLotSizeDraft] = useState<string>('65');
+  const [lotsDraft, setLotsDraft] = useState<string>(() => String(params.lots));
+  const [lotSizeDraft, setLotSizeDraft] = useState<string>(() => String(params.lotSize));
   const [slDraft, setSlDraft] = useState<string>(() => String(params.maxRiskPts));
   const [activeSlDraft, setActiveSlDraft] = useState<string>('');
 
   useEffect(() => {
     setLotsDraft(String(params.lots));
+    try {
+      window.localStorage.setItem('nifty916-lots-v1', String(params.lots));
+    } catch {
+      // ignore storage errors
+    }
   }, [params.lots]);
 
   useEffect(() => {
@@ -289,7 +309,7 @@ export default function App() {
   }, []);
 
   const expiryManuallyEditedRef = useRef<boolean>(false);
-  const lotSizeManuallyEditedRef = useRef<boolean>(false);
+  const lotSizeManuallyEditedRef = useRef<boolean>(hasSavedManualLotSizeRef.current);
 
   const fetchLiveMarket = React.useCallback(async () => {
     setLiveLoading(true);
@@ -1424,6 +1444,11 @@ export default function App() {
                     const val = Number(raw);
                     if (Number.isFinite(val) && val >= 1 && val <= 500) {
                       lotSizeManuallyEditedRef.current = true;
+                      try {
+                        window.localStorage.setItem('nifty916-lot-size-v1', String(val));
+                      } catch {
+                        // ignore storage errors
+                      }
                       setParams((p) => ({ ...p, lotSize: val }));
                     }
                   }}
