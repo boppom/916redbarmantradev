@@ -293,6 +293,38 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
         </div>
       </section>
 
+      {/* Pre-Trade Momentum Guide: ATR, ADX & Choppiness */}
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 space-y-3">
+        <div className="border-b border-slate-200 dark:border-slate-800/80 pb-2.5">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
+            04b. Pre-Trade Momentum Guide (ATR, ADX &amp; Choppiness)
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+            Displayed above the Spot chart as a <strong>non-blocking</strong> quick check before you take a trade—helping you spot fast directional moves where option premiums expand quickly instead of decaying sideways.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+          <div className="space-y-1">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">ATR (14) — Speed / Move Size</p>
+            <p className="text-slate-600 dark:text-slate-400">
+              Measures the average candle move in Nifty points. <strong>Expanding ATR (≥1.2× recent average)</strong> means candles are stretching fast—ideal for quick option spikes. <strong>Compressed ATR (&lt;0.85×)</strong> means a quiet coil; watch for breakout expansion.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">ADX (14) — Trend Strength</p>
+            <p className="text-slate-600 dark:text-slate-400">
+              Shows how strong the trend is (regardless of direction). <strong>≥25</strong> = strong trend for fast profits, <strong>20–25</strong> = building, <strong>&lt;20</strong> = weak/flat. Use <code className="font-mono text-emerald-700 dark:text-emerald-400">+DI</code> vs <code className="font-mono text-rose-600 dark:text-rose-400">-DI</code> to confirm buyer vs seller control.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">Choppiness (14) — Clean vs Sideways</p>
+            <p className="text-slate-600 dark:text-slate-400">
+              Ranges from 0 to 100. <strong>Below 38.2</strong> = clean trending market (best for option buyers). <strong>38.2–61.8</strong> = mixed transition (be selective). <strong>Above 61.8</strong> = choppy sideways range where theta eats option premiums.
+            </p>
+          </div>
+        </div>
+      </section>
+
       {/* Fyers API v3 Keys & GitHub -> Vercel Encrypted Deployment */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-5 space-y-4">
         <div className="border-b border-slate-200 dark:border-slate-800/80 pb-2.5">

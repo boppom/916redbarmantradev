@@ -67,6 +67,11 @@ export const SpotChart: React.FC<SpotChartProps> = ({
         volume: c.volume,
         sma30: c.sma30 as number | null,
         sma31: c.sma31 as number | null,
+        atr14: typeof c.atr14 === 'number' ? c.atr14 : null,
+        adx14: typeof c.adx14 === 'number' ? c.adx14 : null,
+        plusDi14: typeof c.plusDi14 === 'number' ? c.plusDi14 : null,
+        minusDi14: typeof c.minusDi14 === 'number' ? c.minusDi14 : null,
+        chop14: typeof c.chop14 === 'number' ? c.chop14 : null,
         isClosed: c.isClosed,
       }));
       if (runningBar && !base.some((b) => b.timeStr === runningBar.timeStr)) {
@@ -80,6 +85,11 @@ export const SpotChart: React.FC<SpotChartProps> = ({
           volume: 0,
           sma30: prev?.sma30 ?? null,
           sma31: prev?.sma31 ?? null,
+          atr14: prev?.atr14 ?? null,
+          adx14: prev?.adx14 ?? null,
+          plusDi14: prev?.plusDi14 ?? null,
+          minusDi14: prev?.minusDi14 ?? null,
+          chop14: prev?.chop14 ?? null,
           isClosed: false,
         });
       }
@@ -95,12 +105,17 @@ export const SpotChart: React.FC<SpotChartProps> = ({
       volume: c.volume,
       sma30: c.sma30 as number | null,
       sma31: c.sma31 as number | null,
+      atr14: typeof c.atr14 === 'number' ? c.atr14 : null,
+      adx14: typeof c.adx14 === 'number' ? c.adx14 : null,
+      plusDi14: typeof c.plusDi14 === 'number' ? c.plusDi14 : null,
+      minusDi14: typeof c.minusDi14 === 'number' ? c.minusDi14 : null,
+      chop14: typeof c.chop14 === 'number' ? c.chop14 : null,
       isClosed: c.isClosed,
     }));
     if (runningBar) {
       const bucket = toFiveMinBucket(runningBar.timeStr);
       const existingIdx = base5m.findIndex((b) => b.timeStr === bucket);
-      const lastSma = base5m[base5m.length - 1];
+      const lastBar = base5m[base5m.length - 1];
       if (existingIdx !== -1) {
         const target = base5m[existingIdx];
         base5m[existingIdx] = {
@@ -118,8 +133,13 @@ export const SpotChart: React.FC<SpotChartProps> = ({
           low: runningBar.low,
           close: runningBar.close,
           volume: 0,
-          sma30: lastSma?.sma30 ?? null,
-          sma31: lastSma?.sma31 ?? null,
+          sma30: lastBar?.sma30 ?? null,
+          sma31: lastBar?.sma31 ?? null,
+          atr14: lastBar?.atr14 ?? null,
+          adx14: lastBar?.adx14 ?? null,
+          plusDi14: lastBar?.plusDi14 ?? null,
+          minusDi14: lastBar?.minusDi14 ?? null,
+          chop14: lastBar?.chop14 ?? null,
           isClosed: false,
         });
       }
@@ -304,6 +324,42 @@ export const SpotChart: React.FC<SpotChartProps> = ({
                 >
                   SMA30/31 {hoveredBar.sma30.toFixed(1)}/{hoveredBar.sma31.toFixed(1)} (
                   {hoveredBar.sma30 >= hoveredBar.sma31 ? 'Bull' : 'Bear'})
+                </span>
+              )}
+              {hoveredBar.atr14 !== null && (
+                <span className="text-slate-600 dark:text-slate-300">
+                  ATR <strong className="text-slate-900 dark:text-slate-100 font-medium">{hoveredBar.atr14.toFixed(1)}</strong>
+                </span>
+              )}
+              {hoveredBar.adx14 !== null && (
+                <span
+                  className={
+                    hoveredBar.adx14 >= 25
+                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                      : hoveredBar.adx14 >= 20
+                      ? 'text-sky-700 dark:text-sky-400 font-medium'
+                      : 'text-rose-600 dark:text-rose-400 font-medium'
+                  }
+                >
+                  ADX {hoveredBar.adx14.toFixed(1)}
+                  {hoveredBar.plusDi14 !== null && hoveredBar.minusDi14 !== null && (
+                    <span className="text-[10px] opacity-80">
+                      {' '}(+{hoveredBar.plusDi14.toFixed(0)}/-{hoveredBar.minusDi14.toFixed(0)})
+                    </span>
+                  )}
+                </span>
+              )}
+              {hoveredBar.chop14 !== null && (
+                <span
+                  className={
+                    hoveredBar.chop14 < 38.2
+                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                      : hoveredBar.chop14 > 61.8
+                      ? 'text-rose-600 dark:text-rose-400 font-medium'
+                      : 'text-amber-700 dark:text-amber-300 font-medium'
+                  }
+                >
+                  CHOP {hoveredBar.chop14.toFixed(1)}
                 </span>
               )}
             </div>

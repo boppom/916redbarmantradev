@@ -1062,6 +1062,91 @@ class Strategy916Scanner:
                     self._select_40_rupee_strikes(str(row["time_str"]))
                 break
 
+    @staticmethod
+    def _compute_momentum_metrics(df: pd.DataFrame, period: int = 14) -> Tuple[float, float, float, float, float]:
+        """Compute Wilder ATR(period), ADX(period), +DI, -DI, and Choppiness Index(period)."""
+        n = len(df)
+        if n == 0:
+            return 0.0, 0.0, 0.0, 0.0, 50.0
+        highs = df["high"].astype(float).tolist()
+        lows = df["low"].astype(float).tolist()
+        closes = df["close"].astype(float).tolist()
+
+        tr = [0.0] * n
+        pdm = [0.0] * n
+        mdm = [0.0] * n
+        for i in range(n):
+            if i == 0:
+                tr[i] = max(0.0, highs[i] - lows[i])
+                continue
+            tr[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            up_move = highs[i] - highs[i - 1]
+            dn_move = lows[i - 1] - lows[i]
+            pdm[i] = up_move if (up_move > dn_move and up_move > 0) else 0.0
+            mdm[i] = dn_move if (dn_move > up_move and dn_move > 0) else 0.0
+
+        dx = [0.0] * n
+        sm_tr = sm_p = sm_m = sm_adx = 0.0
+        dx_seed_sum = 0.0
+        dx_seed_cnt = 0
+        atr_val = p_di = m_di = adx_val = 0.0
+        for i in range(n):
+            if i == 0:
+                atr_val = tr[0]
+            elif i < period:
+                s_tr = sum(tr[1 : i + 1])
+                s_p = sum(pdm[1 : i + 1])
+                s_m = sum(mdm[1 : i + 1])
+                atr_val = s_tr / i
+                p_di = (100.0 * s_p / s_tr) if s_tr > 1e-9 else 0.0
+                m_di = (100.0 * s_m / s_tr) if s_tr > 1e-9 else 0.0
+                di_sum = p_di + m_di
+                dx[i] = (100.0 * abs(p_di - m_di) / di_sum) if di_sum > 1e-9 else 0.0
+            elif i == period:
+                sm_tr = sum(tr[1 : period + 1])
+                sm_p = sum(pdm[1 : period + 1])
+                sm_m = sum(mdm[1 : period + 1])
+                atr_val = sm_tr / period
+                p_di = (100.0 * sm_p / sm_tr) if sm_tr > 1e-9 else 0.0
+                m_di = (100.0 * sm_m / sm_tr) if sm_tr > 1e-9 else 0.0
+                di_sum = p_di + m_di
+                dx[i] = (100.0 * abs(p_di - m_di) / di_sum) if di_sum > 1e-9 else 0.0
+            else:
+                sm_tr = sm_tr - sm_tr / period + tr[i]
+                sm_p = sm_p - sm_p / period + pdm[i]
+                sm_m = sm_m - sm_m / period + mdm[i]
+                atr_val = sm_tr / period
+                p_di = (100.0 * sm_p / sm_tr) if sm_tr > 1e-9 else 0.0
+                m_di = (100.0 * sm_m / sm_tr) if sm_tr > 1e-9 else 0.0
+                di_sum = p_di + m_di
+                dx[i] = (100.0 * abs(p_di - m_di) / di_sum) if di_sum > 1e-9 else 0.0
+
+            if i < period:
+                adx_val = (sum(dx[1 : i + 1]) / i) if i > 0 else 0.0
+            else:
+                dx_seed_cnt += 1
+                if dx_seed_cnt < period:
+                    dx_seed_sum += dx[i]
+                    adx_val = dx_seed_sum / dx_seed_cnt
+                elif dx_seed_cnt == period:
+                    dx_seed_sum += dx[i]
+                    sm_adx = dx_seed_sum / period
+                    adx_val = sm_adx
+                else:
+                    sm_adx = (sm_adx * (period - 1) + dx[i]) / period
+                    adx_val = sm_adx
+
+        win = min(period, n)
+        chop_val = 50.0
+        if win >= 2:
+            start = n - win
+            sum_tr_w = sum(tr[start:n])
+            rng = max(highs[start:n]) - min(lows[start:n])
+            if rng > 1e-9 and sum_tr_w > 0:
+                chop_val = max(0.0, min(100.0, 100.0 * math.log10(sum_tr_w / rng) / math.log10(win)))
+
+        return round(atr_val, 2), round(adx_val, 2), round(p_di, 2), round(m_di, 2), round(chop_val, 2)
+
     def evaluate_latest_closed_candle(self) -> None:
         df_1m = self.provider.get_spot_candles(self.config.spot_symbol, "1")
         if df_1m.empty:
@@ -1097,6 +1182,9 @@ class Strategy916Scanner:
         # Red (Bearish): sma_30 < sma_31 -> PE only (block CE)
         sma_bullish = sma_30 >= sma_31
         sma_bearish = sma_30 < sma_31
+
+        mom_atr, mom_adx, mom_pdi, mom_mdi, mom_chop = self._compute_momentum_metrics(closed_df, period=14)
+        mom_note = f"ATR:{mom_atr:.1f} ADX:{mom_adx:.1f}(+{mom_pdi:.0f}/-{mom_mdi:.0f}) CHOP:{mom_chop:.1f}"
 
         # Rule 1: Market Open Filter — strictly ignore 09:15:00 candle
         if t_str == "09:15":
@@ -1260,7 +1348,7 @@ class Strategy916Scanner:
                     spot_close=c,
                     sma_30=sma_30,
                     sma_31=sma_31,
-                    reason=f"Spot swept below 5m RB {self.red_bar_5m.low:.2f} then closed above 5m Mid {self.red_bar_5m.mid:.2f} | {ce_sweep_note} | {_confirm_1m('CE', c)} (2xFlip={self.config.enable_2x_flip})",
+                    reason=f"Spot swept below 5m RB {self.red_bar_5m.low:.2f} then closed above 5m Mid {self.red_bar_5m.mid:.2f} | {ce_sweep_note} | {_confirm_1m('CE', c)} | {mom_note} (2xFlip={self.config.enable_2x_flip})",
                     alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BULLISH CE FLIP)",
                     lots_override=flip_lots,
                 )
@@ -1302,7 +1390,7 @@ class Strategy916Scanner:
                     spot_close=c,
                     sma_30=sma_30,
                     sma_31=sma_31,
-                    reason=f"Spot swept above 5m RB {self.red_bar_5m.high:.2f} then closed below 5m Mid {self.red_bar_5m.mid:.2f} | {pe_sweep_note} | {_confirm_1m('PE', c)} (2xFlip={self.config.enable_2x_flip})",
+                    reason=f"Spot swept above 5m RB {self.red_bar_5m.high:.2f} then closed below 5m Mid {self.red_bar_5m.mid:.2f} | {pe_sweep_note} | {_confirm_1m('PE', c)} | {mom_note} (2xFlip={self.config.enable_2x_flip})",
                     alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BEARISH PE FLIP)",
                     lots_override=flip_lots,
                 )
@@ -1349,7 +1437,7 @@ class Strategy916Scanner:
                         spot_close=c,
                         sma_30=sma_30,
                         sma_31=sma_31,
-                        reason=f"Spot closed ({c:.2f}) strictly below 5m Red Bar Low ({self.red_bar_5m.low:.2f}) | {pe_note} | {_confirm_1m('PE', c)}",
+                        reason=f"Spot closed ({c:.2f}) strictly below 5m Red Bar Low ({self.red_bar_5m.low:.2f}) | {pe_note} | {_confirm_1m('PE', c)} | {mom_note}",
                         alert_type="PE BUY SIGNAL",
                     )
                 elif not self._pe_opt_wait_logged:
@@ -1378,7 +1466,7 @@ class Strategy916Scanner:
                         spot_close=c,
                         sma_30=sma_30,
                         sma_31=sma_31,
-                        reason=f"Spot closed ({c:.2f}) strictly above 5m Red Bar High ({self.red_bar_5m.high:.2f}) | {ce_note} | {_confirm_1m('CE', c)}",
+                        reason=f"Spot closed ({c:.2f}) strictly above 5m Red Bar High ({self.red_bar_5m.high:.2f}) | {ce_note} | {_confirm_1m('CE', c)} | {mom_note}",
                         alert_type="CE BUY SIGNAL",
                     )
                 elif not self._ce_opt_wait_logged:

@@ -39,6 +39,7 @@ import { TradeJournalPanel } from './components/TradeJournalPanel';
 import { BacktestPanel } from './components/BacktestPanel';
 import { PythonSourcePanel } from './components/PythonSourcePanel';
 import { StrategyGuidePanel } from './components/StrategyGuidePanel';
+import { MomentumPanel } from './components/MomentumPanel';
 import { CopySymbolButton } from './components/CopySymbolButton';
 import { playCue, playStrategyAlertSound } from './utils/soundAlerts';
 import type { RecentBacktestDayDto } from './components/LastFiveDaysPanel';
@@ -1875,6 +1876,13 @@ export default function App() {
                 </p>
               </div>
             </section>
+
+            {/* Pre-Trade Momentum Meter: ATR (14), ADX (14) & Choppiness (14) */}
+            <MomentumPanel
+              momentum={snapshot.momentum}
+              activeTimeframe={chartTimeframe}
+              onTimeframeChange={setChartTimeframe}
+            />
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
               {/* Left / Primary Anchor: Spot Chart */}

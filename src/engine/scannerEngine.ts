@@ -12,6 +12,11 @@ export interface Candle {
   isClosed: boolean;
   sma30: number;
   sma31: number;
+  atr14?: number;
+  adx14?: number;
+  plusDi14?: number;
+  minusDi14?: number;
+  chop14?: number;
 }
 
 export interface FiveMinCandle {
@@ -24,6 +29,36 @@ export interface FiveMinCandle {
   isClosed: boolean;
   sma30: number;
   sma31: number;
+  atr14?: number;
+  adx14?: number;
+  plusDi14?: number;
+  minusDi14?: number;
+  chop14?: number;
+}
+
+export interface MomentumTimeframeMetrics {
+  atr14: number;
+  atrBaseline: number;
+  atrRatio: number;
+  volatilityLabel: 'EXPANDING' | 'NORMAL' | 'COMPRESSED';
+  adx14: number;
+  plusDi14: number;
+  minusDi14: number;
+  directionBias: 'BULL' | 'BEAR' | 'FLAT';
+  chop14: number;
+  chopLabel: 'TRENDING' | 'MIXED' | 'CHOPPY';
+  barsAvailable: number;
+  warmedUp: boolean;
+}
+
+export type MomentumRegime = 'HIGH_MOMENTUM' | 'TRENDING' | 'MODERATE' | 'CHOPPY';
+
+export interface MomentumSnapshot {
+  m1: MomentumTimeframeMetrics;
+  m5: MomentumTimeframeMetrics;
+  regime: MomentumRegime;
+  headline: string;
+  detail: string;
 }
 
 export interface RedBarReference {
@@ -222,6 +257,7 @@ export interface SimulationSnapshot {
   ceRedBar5m: RedBarReference | null;
   peRedBar1m: RedBarReference | null;
   peRedBar5m: RedBarReference | null;
+  momentum: MomentumSnapshot;
 }
 
 const SESSION_BARS_RAW: Array<[string, number, number, number, number, number]> = [
@@ -350,7 +386,251 @@ export function buildFullDataset(
     };
   });
 
-  return { candles, warmupCount };
+  const mom1m = computeMomentumSeries(candles, 14);
+  const enrichedCandles: Candle[] = candles.map((c, idx) => ({
+    ...c,
+    ...mom1m[idx],
+  }));
+
+  return { candles: enrichedCandles, warmupCount };
+}
+
+interface MomentumBarInput {
+  high: number;
+  low: number;
+  close: number;
+}
+
+interface MomentumBarOutput {
+  atr14: number;
+  adx14: number;
+  plusDi14: number;
+  minusDi14: number;
+  chop14: number;
+}
+
+function computeMomentumSeries(bars: MomentumBarInput[], period: number = 14): MomentumBarOutput[] {
+  const n = bars.length;
+  if (n === 0) return [];
+
+  const tr: number[] = new Array(n).fill(0);
+  const plusDm: number[] = new Array(n).fill(0);
+  const minusDm: number[] = new Array(n).fill(0);
+
+  for (let i = 0; i < n; i++) {
+    const cur = bars[i];
+    if (i === 0) {
+      tr[i] = Math.max(0, cur.high - cur.low);
+      continue;
+    }
+    const prev = bars[i - 1];
+    tr[i] = Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prev.close),
+      Math.abs(cur.low - prev.close)
+    );
+    const upMove = cur.high - prev.high;
+    const downMove = prev.low - cur.low;
+    plusDm[i] = upMove > downMove && upMove > 0 ? upMove : 0;
+    minusDm[i] = downMove > upMove && downMove > 0 ? downMove : 0;
+  }
+
+  const out: MomentumBarOutput[] = new Array(n);
+  const dxArr: number[] = new Array(n).fill(0);
+
+  let smTr = 0;
+  let smPlus = 0;
+  let smMinus = 0;
+  let smAdx = 0;
+  let dxSeedCount = 0;
+  let dxSeedSum = 0;
+
+  for (let i = 0; i < n; i++) {
+    let atrVal = 0;
+    let pDi = 0;
+    let mDi = 0;
+
+    if (i === 0) {
+      atrVal = tr[0];
+      dxArr[0] = 0;
+    } else if (i < period) {
+      // Early warm-up fallback so indicators are smooth and NaN-free before 14 bars exist
+      let sumTr = 0;
+      let sumP = 0;
+      let sumM = 0;
+      for (let k = 1; k <= i; k++) {
+        sumTr += tr[k];
+        sumP += plusDm[k];
+        sumM += minusDm[k];
+      }
+      atrVal = sumTr / i;
+      pDi = sumTr > 1e-9 ? (100 * sumP) / sumTr : 0;
+      mDi = sumTr > 1e-9 ? (100 * sumM) / sumTr : 0;
+      const diSum = pDi + mDi;
+      dxArr[i] = diSum > 1e-9 ? (100 * Math.abs(pDi - mDi)) / diSum : 0;
+    } else if (i === period) {
+      smTr = 0;
+      smPlus = 0;
+      smMinus = 0;
+      for (let k = 1; k <= period; k++) {
+        smTr += tr[k];
+        smPlus += plusDm[k];
+        smMinus += minusDm[k];
+      }
+      atrVal = smTr / period;
+      pDi = smTr > 1e-9 ? (100 * smPlus) / smTr : 0;
+      mDi = smTr > 1e-9 ? (100 * smMinus) / smTr : 0;
+      const diSum = pDi + mDi;
+      dxArr[i] = diSum > 1e-9 ? (100 * Math.abs(pDi - mDi)) / diSum : 0;
+    } else {
+      // Wilder's smoothing
+      smTr = smTr - smTr / period + tr[i];
+      smPlus = smPlus - smPlus / period + plusDm[i];
+      smMinus = smMinus - smMinus / period + minusDm[i];
+      atrVal = smTr / period;
+      pDi = smTr > 1e-9 ? (100 * smPlus) / smTr : 0;
+      mDi = smTr > 1e-9 ? (100 * smMinus) / smTr : 0;
+      const diSum = pDi + mDi;
+      dxArr[i] = diSum > 1e-9 ? (100 * Math.abs(pDi - mDi)) / diSum : 0;
+    }
+
+    let adxVal = 0;
+    if (i < period) {
+      let dSum = 0;
+      for (let k = 1; k <= i; k++) dSum += dxArr[k];
+      adxVal = i > 0 ? dSum / i : 0;
+    } else {
+      dxSeedCount += 1;
+      if (dxSeedCount < period) {
+        dxSeedSum += dxArr[i];
+        adxVal = dxSeedSum / dxSeedCount;
+      } else if (dxSeedCount === period) {
+        dxSeedSum += dxArr[i];
+        smAdx = dxSeedSum / period;
+        adxVal = smAdx;
+      } else {
+        smAdx = (smAdx * (period - 1) + dxArr[i]) / period;
+        adxVal = smAdx;
+      }
+    }
+
+    // Standard Choppiness Index (14): 100 * log10(sum(TR) / (maxHigh - minLow)) / log10(window)
+    const win = Math.min(period, i + 1);
+    let chopVal = 50;
+    if (win >= 2) {
+      const start = i - win + 1;
+      let sumTrWin = 0;
+      let maxH = -Infinity;
+      let minL = Infinity;
+      for (let k = start; k <= i; k++) {
+        sumTrWin += tr[k];
+        if (bars[k].high > maxH) maxH = bars[k].high;
+        if (bars[k].low < minL) minL = bars[k].low;
+      }
+      const range = maxH - minL;
+      if (range > 1e-9 && sumTrWin > 0) {
+        const rawChop = (100 * Math.log10(sumTrWin / range)) / Math.log10(win);
+        chopVal = Math.max(0, Math.min(100, rawChop));
+      }
+    }
+
+    out[i] = {
+      atr14: round2(atrVal),
+      adx14: round2(adxVal),
+      plusDi14: round2(pDi),
+      minusDi14: round2(mDi),
+      chop14: round2(chopVal),
+    };
+  }
+
+  return out;
+}
+
+function summarizeMomentumMetrics(
+  series: MomentumBarOutput[],
+  period: number = 14
+): MomentumTimeframeMetrics {
+  const n = series.length;
+  if (n === 0) {
+    return {
+      atr14: 0,
+      atrBaseline: 0,
+      atrRatio: 1,
+      volatilityLabel: 'NORMAL',
+      adx14: 0,
+      plusDi14: 0,
+      minusDi14: 0,
+      directionBias: 'FLAT',
+      chop14: 50,
+      chopLabel: 'MIXED',
+      barsAvailable: 0,
+      warmedUp: false,
+    };
+  }
+  const latest = series[n - 1];
+  const baseStart = Math.max(0, n - 21);
+  const baseEnd = n > 1 ? n - 1 : n;
+  let baseSum = 0;
+  let baseCount = 0;
+  for (let i = baseStart; i < baseEnd; i++) {
+    baseSum += series[i].atr14;
+    baseCount += 1;
+  }
+  const atrBaseline = round2(baseCount > 0 ? baseSum / baseCount : latest.atr14);
+  const atrRatio = atrBaseline > 1e-6 ? round2(latest.atr14 / atrBaseline) : 1;
+  const volatilityLabel: 'EXPANDING' | 'NORMAL' | 'COMPRESSED' =
+    atrRatio >= 1.2 ? 'EXPANDING' : atrRatio < 0.85 ? 'COMPRESSED' : 'NORMAL';
+  const directionBias: 'BULL' | 'BEAR' | 'FLAT' =
+    latest.plusDi14 - latest.minusDi14 > 1
+      ? 'BULL'
+      : latest.minusDi14 - latest.plusDi14 > 1
+      ? 'BEAR'
+      : 'FLAT';
+  const chopLabel: 'TRENDING' | 'MIXED' | 'CHOPPY' =
+    latest.chop14 < 38.2 ? 'TRENDING' : latest.chop14 > 61.8 ? 'CHOPPY' : 'MIXED';
+
+  return {
+    atr14: latest.atr14,
+    atrBaseline,
+    atrRatio,
+    volatilityLabel,
+    adx14: latest.adx14,
+    plusDi14: latest.plusDi14,
+    minusDi14: latest.minusDi14,
+    directionBias,
+    chop14: latest.chop14,
+    chopLabel,
+    barsAvailable: n,
+    warmedUp: n >= period + 1,
+  };
+}
+
+function buildMomentumSnapshot(
+  m1: MomentumTimeframeMetrics,
+  m5: MomentumTimeframeMetrics
+): MomentumSnapshot {
+  let regime: MomentumRegime = 'MODERATE';
+  let headline = 'Moderate Momentum — Be Selective';
+  let detail = `1m ADX ${m1.adx14.toFixed(1)} · CHOP ${m1.chop14.toFixed(1)} (${m1.chopLabel.toLowerCase()}). Wait for clean breakout close.`;
+
+  if (m1.chop14 > 61.8 || m1.adx14 < 18) {
+    regime = 'CHOPPY';
+    headline = 'Choppy / Low Momentum — Avoid Rush';
+    detail =
+      m1.chop14 > 61.8
+        ? `CHOP ${m1.chop14.toFixed(1)} (>61.8) signals sideways range where option theta decays fast.`
+        : `ADX ${m1.adx14.toFixed(1)} (<18) shows weak directional push — wait for expansion.`;
+  } else if (m1.adx14 >= 25 && m1.chop14 < 38.2) {
+    regime = 'HIGH_MOMENTUM';
+    headline = 'High Momentum — Fast Move Zone';
+    detail = `ADX ${m1.adx14.toFixed(1)} (≥25) with CHOP ${m1.chop14.toFixed(1)} (<38.2) and ${m1.volatilityLabel.toLowerCase()} ATR (${m1.atr14.toFixed(1)} pts) favors quick option gains.`;
+  } else if (m1.adx14 >= 22 && m1.chop14 < 50) {
+    regime = 'TRENDING';
+    headline = 'Trending — Favorable for Options';
+    detail = `ADX ${m1.adx14.toFixed(1)} (${m1.directionBias === 'BULL' ? '+DI' : m1.directionBias === 'BEAR' ? '-DI' : 'DI'} lead) with CHOP ${m1.chop14.toFixed(1)} supports clean continuation moves.`;
+  }
+
+  return { m1, m5, regime, headline, detail };
 }
 
 function normCdf(x: number): number {
@@ -1830,6 +2110,29 @@ export function runSimulationUpToStep(
     uniqueAlerts.push(a);
   }
 
+  const visibleAll1m = allCandles.slice(0, warmupCount + clampedStep);
+  const warmup1m = allCandles.slice(0, warmupCount);
+  const all5mWarmup = buildFiveMinCandles(warmup1m);
+  const session5mRaw = buildFiveMinCandles(visibleSession);
+  const combined5m = [...all5mWarmup, ...session5mRaw];
+  const mom5mFull = computeMomentumSeries(combined5m, 14);
+  const fiveMinCandlesWithMom: FiveMinCandle[] = session5mRaw.map((bar, idx) => ({
+    ...bar,
+    ...mom5mFull[all5mWarmup.length + idx],
+  }));
+
+  const mom1mVisible: MomentumBarOutput[] = visibleAll1m.map((c) => ({
+    atr14: c.atr14 ?? 0,
+    adx14: c.adx14 ?? 0,
+    plusDi14: c.plusDi14 ?? 0,
+    minusDi14: c.minusDi14 ?? 0,
+    chop14: c.chop14 ?? 50,
+  }));
+  const momentum = buildMomentumSnapshot(
+    summarizeMomentumMetrics(mom1mVisible, 14),
+    summarizeMomentumMetrics(mom5mFull, 14)
+  );
+
   return {
     stepIndex: clampedStep,
     totalSessionBars: sessionAll.length,
@@ -1838,9 +2141,10 @@ export function runSimulationUpToStep(
     sma30: latestBar.sma30,
     sma31: latestBar.sma31,
     sessionCandles: visibleSession,
-    fiveMinCandles: buildFiveMinCandles(visibleSession),
+    fiveMinCandles: fiveMinCandlesWithMom,
     redBar1m,
     redBar5m,
+    momentum,
     selectedStrikes,
     optionChain: buildOptionChain(
       valuationSpot,
