@@ -292,7 +292,7 @@ function simulateSingleDay(
     const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
     const optOpen = bsOptionLtp(bar.open, strike, side, remDays, iv);
     const entryLtp = bsOptionLtp(bar.close, strike, side, remDays, iv);
-    if (entryLtp < 12 || entryLtp <= optOpen) return null;
+    if (entryLtp < 12 || entryLtp >= 40 || entryLtp <= optOpen) return null;
 
     const requestedRisk = Math.max(1, round2(params.maxRiskPts));
     const stopLoss = round2(Math.max(1, entryLtp - requestedRisk));
@@ -567,11 +567,17 @@ function simulateSingleDay(
 
     if (!activePos && !closedThisBar && canOpenNewTrade() && bar.timeStr < '14:30') {
       if (peArmed && smaBearish && bar.close < redLow && isOptClosedConfirmed('PE', 'ENTRY')) {
-        peArmed = false;
-        activePos = openLeg('PE', bar, params.lots);
+        const opened = openLeg('PE', bar, params.lots);
+        if (opened) {
+          peArmed = false;
+          activePos = opened;
+        }
       } else if (ceArmed && smaBullish && bar.close > redHigh && isOptClosedConfirmed('CE', 'ENTRY')) {
-        ceArmed = false;
-        activePos = openLeg('CE', bar, params.lots);
+        const opened = openLeg('CE', bar, params.lots);
+        if (opened) {
+          ceArmed = false;
+          activePos = opened;
+        }
       }
     }
   }

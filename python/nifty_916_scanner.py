@@ -806,6 +806,8 @@ class Strategy916Scanner:
         self._ce_cloud_block_logged: bool = False
         self._pe_opt_wait_logged: bool = False
         self._ce_opt_wait_logged: bool = False
+        self._pe_price_block_logged: bool = False
+        self._ce_price_block_logged: bool = False
 
         self.active_position: Optional[ActivePosition] = None
         self.closed_trades: List[Dict[str, object]] = []
@@ -925,6 +927,12 @@ class Strategy916Scanner:
         lots_override: Optional[int] = None,
     ) -> None:
         entry_ltp = self.provider.get_option_ltp(symbol)
+        if not (0.0 < entry_ltp < 40.0):
+            self.alerts.emit_info(
+                time_str,
+                f"ENTRY BLOCKED (Option ₹{entry_ltp:.2f} >= ₹40): {symbol} must be strictly below ₹40.",
+            )
+            return
         risk = self.config.max_risk_pts
         opt_low = (
             self.provider.get_option_bar_low(symbol)
@@ -1337,21 +1345,29 @@ class Strategy916Scanner:
                 self.active_position = None
 
             if sma_bullish:
-                flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
-                self._ce_armed = False
-                self._ce_cloud_block_logged = False
-                self._ce_opt_wait_logged = False
-                self._open_position(
-                    side="CE",
-                    symbol=self.selected_strikes.ce_symbol,
-                    time_str=t_str,
-                    spot_close=c,
-                    sma_30=sma_30,
-                    sma_31=sma_31,
-                    reason=f"Spot swept below 5m RB {self.red_bar_5m.low:.2f} then closed above 5m Mid {self.red_bar_5m.mid:.2f} | {ce_sweep_note} | {_confirm_1m('CE', c)} | {mom_note} (2xFlip={self.config.enable_2x_flip})",
-                    alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BULLISH CE FLIP)",
-                    lots_override=flip_lots,
-                )
+                ce_entry_ltp = self.provider.get_option_ltp(self.selected_strikes.ce_symbol)
+                if not (0.0 < ce_entry_ltp < 40.0):
+                    self.alerts.emit_info(
+                        t_str,
+                        f"CE FLIP BLOCKED (Option ₹{ce_entry_ltp:.2f} >= ₹40): {self.selected_strikes.ce_symbol} must be strictly below ₹40.",
+                    )
+                else:
+                    flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
+                    self._ce_armed = False
+                    self._ce_cloud_block_logged = False
+                    self._ce_opt_wait_logged = False
+                    self._ce_price_block_logged = False
+                    self._open_position(
+                        side="CE",
+                        symbol=self.selected_strikes.ce_symbol,
+                        time_str=t_str,
+                        spot_close=c,
+                        sma_30=sma_30,
+                        sma_31=sma_31,
+                        reason=f"Spot swept below 5m RB {self.red_bar_5m.low:.2f} then closed above 5m Mid {self.red_bar_5m.mid:.2f} | {ce_sweep_note} | {_confirm_1m('CE', c)} | {mom_note} (2xFlip={self.config.enable_2x_flip})",
+                        alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BULLISH CE FLIP)",
+                        lots_override=flip_lots,
+                    )
             else:
                 self.alerts.emit_info(
                     t_str,
@@ -1379,21 +1395,29 @@ class Strategy916Scanner:
                 self.active_position = None
 
             if sma_bearish:
-                flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
-                self._pe_armed = False
-                self._pe_cloud_block_logged = False
-                self._pe_opt_wait_logged = False
-                self._open_position(
-                    side="PE",
-                    symbol=self.selected_strikes.pe_symbol,
-                    time_str=t_str,
-                    spot_close=c,
-                    sma_30=sma_30,
-                    sma_31=sma_31,
-                    reason=f"Spot swept above 5m RB {self.red_bar_5m.high:.2f} then closed below 5m Mid {self.red_bar_5m.mid:.2f} | {pe_sweep_note} | {_confirm_1m('PE', c)} | {mom_note} (2xFlip={self.config.enable_2x_flip})",
-                    alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BEARISH PE FLIP)",
-                    lots_override=flip_lots,
-                )
+                pe_entry_ltp = self.provider.get_option_ltp(self.selected_strikes.pe_symbol)
+                if not (0.0 < pe_entry_ltp < 40.0):
+                    self.alerts.emit_info(
+                        t_str,
+                        f"PE FLIP BLOCKED (Option ₹{pe_entry_ltp:.2f} >= ₹40): {self.selected_strikes.pe_symbol} must be strictly below ₹40.",
+                    )
+                else:
+                    flip_lots = self.config.lots * 2 if self.config.enable_2x_flip else self.config.lots
+                    self._pe_armed = False
+                    self._pe_cloud_block_logged = False
+                    self._pe_opt_wait_logged = False
+                    self._pe_price_block_logged = False
+                    self._open_position(
+                        side="PE",
+                        symbol=self.selected_strikes.pe_symbol,
+                        time_str=t_str,
+                        spot_close=c,
+                        sma_30=sma_30,
+                        sma_31=sma_31,
+                        reason=f"Spot swept above 5m RB {self.red_bar_5m.high:.2f} then closed below 5m Mid {self.red_bar_5m.mid:.2f} | {pe_sweep_note} | {_confirm_1m('PE', c)} | {mom_note} (2xFlip={self.config.enable_2x_flip})",
+                        alert_type="LIQUIDITY SWEEP REVERSAL ALERT (BEARISH PE FLIP)",
+                        lots_override=flip_lots,
+                    )
             else:
                 self.alerts.emit_info(
                     t_str,
@@ -1406,19 +1430,24 @@ class Strategy916Scanner:
             self._pe_armed = True
             self._pe_cloud_block_logged = False
             self._pe_opt_wait_logged = False
+            self._pe_price_block_logged = False
         elif sma_bearish:
             self._pe_cloud_block_logged = False
         if c <= self.red_bar_5m.high:
             self._ce_armed = True
             self._ce_cloud_block_logged = False
             self._ce_opt_wait_logged = False
+            self._ce_price_block_logged = False
         elif sma_bullish:
             self._ce_cloud_block_logged = False
 
-        # Rule 4: Standard Closed-Candle Entry Signals (Spot 5m RB + Option CLOSED above 5m Opt RB High + SMA 30/31)
+        # Rule 4: Standard Closed-Candle Entry Signals (Spot 5m RB + Option CLOSED above 5m Opt RB High + Option < ₹40 + SMA 30/31)
         if self.active_position is None and not closed_this_bar:
             if self._pe_armed and c < self.red_bar_5m.low:
                 pe_ok, pe_note = _option_close_confirmed(self.selected_strikes.pe_symbol, "ENTRY")
+                pe_entry_ltp = self.provider.get_option_ltp(self.selected_strikes.pe_symbol)
+                if 0.0 < pe_entry_ltp < 40.0:
+                    self._pe_price_block_logged = False
                 if not sma_bearish:
                     if not self._pe_cloud_block_logged:
                         self._pe_cloud_block_logged = True
@@ -1426,10 +1455,25 @@ class Strategy916Scanner:
                             t_str,
                             f"PE ENTRY BLOCKED (Bullish Green SMA 30/31): SMA-30 ({sma_30:.2f}) >= SMA-31 ({sma_31:.2f}). Waiting for cloud alignment.",
                         )
-                elif pe_ok:
+                elif not pe_ok:
+                    if not self._pe_opt_wait_logged:
+                        self._pe_opt_wait_logged = True
+                        self.alerts.emit_info(
+                            t_str,
+                            f"PE WAITING (Option Close Required): {pe_note}.",
+                        )
+                elif not (0.0 < pe_entry_ltp < 40.0):
+                    if not self._pe_price_block_logged:
+                        self._pe_price_block_logged = True
+                        self.alerts.emit_info(
+                            t_str,
+                            f"PE ENTRY BLOCKED (Option ₹{pe_entry_ltp:.2f} >= ₹40): {self.selected_strikes.pe_symbol} must be strictly below ₹40.",
+                        )
+                else:
                     self._pe_armed = False
                     self._pe_cloud_block_logged = False
                     self._pe_opt_wait_logged = False
+                    self._pe_price_block_logged = False
                     self._open_position(
                         side="PE",
                         symbol=self.selected_strikes.pe_symbol,
@@ -1440,14 +1484,11 @@ class Strategy916Scanner:
                         reason=f"Spot closed ({c:.2f}) strictly below 5m Red Bar Low ({self.red_bar_5m.low:.2f}) | {pe_note} | {_confirm_1m('PE', c)} | {mom_note}",
                         alert_type="PE BUY SIGNAL",
                     )
-                elif not self._pe_opt_wait_logged:
-                    self._pe_opt_wait_logged = True
-                    self.alerts.emit_info(
-                        t_str,
-                        f"PE WAITING (Option Close Required): {pe_note}.",
-                    )
             elif self._ce_armed and c > self.red_bar_5m.high:
                 ce_ok, ce_note = _option_close_confirmed(self.selected_strikes.ce_symbol, "ENTRY")
+                ce_entry_ltp = self.provider.get_option_ltp(self.selected_strikes.ce_symbol)
+                if 0.0 < ce_entry_ltp < 40.0:
+                    self._ce_price_block_logged = False
                 if not sma_bullish:
                     if not self._ce_cloud_block_logged:
                         self._ce_cloud_block_logged = True
@@ -1455,10 +1496,25 @@ class Strategy916Scanner:
                             t_str,
                             f"CE ENTRY BLOCKED (Bearish Red SMA 30/31): SMA-30 ({sma_30:.2f}) < SMA-31 ({sma_31:.2f}). Waiting for cloud alignment.",
                         )
-                elif ce_ok:
+                elif not ce_ok:
+                    if not self._ce_opt_wait_logged:
+                        self._ce_opt_wait_logged = True
+                        self.alerts.emit_info(
+                            t_str,
+                            f"CE WAITING (Option Close Required): {ce_note}.",
+                        )
+                elif not (0.0 < ce_entry_ltp < 40.0):
+                    if not self._ce_price_block_logged:
+                        self._ce_price_block_logged = True
+                        self.alerts.emit_info(
+                            t_str,
+                            f"CE ENTRY BLOCKED (Option ₹{ce_entry_ltp:.2f} >= ₹40): {self.selected_strikes.ce_symbol} must be strictly below ₹40.",
+                        )
+                else:
                     self._ce_armed = False
                     self._ce_cloud_block_logged = False
                     self._ce_opt_wait_logged = False
+                    self._ce_price_block_logged = False
                     self._open_position(
                         side="CE",
                         symbol=self.selected_strikes.ce_symbol,
@@ -1468,12 +1524,6 @@ class Strategy916Scanner:
                         sma_31=sma_31,
                         reason=f"Spot closed ({c:.2f}) strictly above 5m Red Bar High ({self.red_bar_5m.high:.2f}) | {ce_note} | {_confirm_1m('CE', c)} | {mom_note}",
                         alert_type="CE BUY SIGNAL",
-                    )
-                elif not self._ce_opt_wait_logged:
-                    self._ce_opt_wait_logged = True
-                    self.alerts.emit_info(
-                        t_str,
-                        f"CE WAITING (Option Close Required): {ce_note}.",
                     )
 
     def close_end_of_session(self) -> None:

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { runOneYearBacktest } from './src/engine/backtestEngine';
 import {
   fetchOneYearHistoricalDatasets,
-  fetchRecentTradingDays1m,
+  fetchRecentTradingDaysPage,
 } from './src/engine/historicalFetcher';
 import {
   enrichRecentDaysWithRealFnoOptions,
@@ -680,14 +680,22 @@ async function startServer() {
 
   app.get('/api/backtest-5d', async (req: Request, res: Response) => {
     try {
-      const numDays = Math.max(1, Math.min(10, Number(req.query.days) || 5));
-      const rawDays = await fetchRecentTradingDays1m(numDays);
-      const days = await enrichRecentDaysWithRealFnoOptions(rawDays);
-      res.json({ ok: true, days });
+      const numDays = Math.max(1, Math.min(260, Number(req.query.days) || 50));
+      const before = typeof req.query.before === 'string' ? req.query.before.trim() : null;
+      const page = await fetchRecentTradingDaysPage(numDays, before);
+      // Only enrich active-expiry live option candles when fetching the newest chunk
+      const days = before ? page.days : await enrichRecentDaysWithRealFnoOptions(page.days);
+      res.json({
+        ok: true,
+        days,
+        hasMore: page.hasMore,
+        nextBefore: page.nextBefore,
+        totalAvailable: page.totalAvailable,
+      });
     } catch (err) {
       res.status(502).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to fetch last 5 trading days',
+        error: err instanceof Error ? err.message : 'Unable to fetch recent trading days',
       });
     }
   });

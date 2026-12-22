@@ -195,7 +195,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
               : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
           }`}
         >
-          Last 5 Days (Charts + SL/Target)
+          Last 1 Year (Charts + SL/Target)
         </button>
         <button
           type="button"
@@ -211,7 +211,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
       </div>
       <span className="text-xs text-slate-500 dark:text-slate-400">
         {viewMode === '5d'
-          ? 'Day-by-day Spot + CE/PE Strike charts with 1m/5m Red Bar levels, SL, 1:1, T1 (1:2) & T2 (1:3).'
+          ? 'Full 1-year 1-min Spot + CE/PE Strike charts with monthly breakdown, SL/T1/T2 & entry momentum.'
           : '250-day aggregate equity curve, monthly breakdown, and full trade log.'}
       </span>
     </div>

@@ -73,148 +73,328 @@ function getEntryMomentumBadge(adx?: number, chop?: number): {
   return { label: 'MODERATE', className: 'text-amber-700 dark:text-amber-300 font-semibold' };
 }
 
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  if (!y || !m || m < 1 || m > 12) return ym;
+  return `${MONTH_NAMES[m - 1]} '${String(y).slice(-2)}`;
+}
+
+function simulateSingleDay(day: RecentBacktestDayDto, params: StrategyParams): DaySimulatedResult {
+  const dayParams: StrategyParams = {
+    ...params,
+    expiryPrefix: day.expiryPrefix,
+  };
+  const snapshot = runSimulationUpToStep(
+    day.bars.length,
+    dayParams,
+    day.bars,
+    day.warmupBars,
+    false,
+    undefined,
+    {
+      indiaVix: day.vix,
+      forwardBasis: typeof day.forwardBasis === 'number' ? day.forwardBasis : 0,
+      todayDateIst: day.dateStr,
+      expiryDateStr: day.expiryDateStr,
+      realOptionCandles: day.realOptionCandles ?? null,
+      lockedStrikes:
+        !params.customCeStrike && !params.customPeStrike
+          ? day.realOptionSelection ?? null
+          : null,
+    }
+  );
+
+  const firstBar = day.bars[0];
+  const lastBar = day.bars[day.bars.length - 1];
+  const dayOpen = firstBar ? firstBar[1] : 0;
+  const dayClose = lastBar ? lastBar[4] : 0;
+  const dayChangePct = dayOpen > 0 ? ((dayClose - dayOpen) / dayOpen) * 100 : 0;
+
+  const uniqueTradeMap = new Map<string, number>();
+  let winsCount = 0;
+  let lossesCount = 0;
+  for (const t of snapshot.closedTrades) {
+    const key = `${t.tradeId}-${t.entryTime}-${t.side}`;
+    if (!uniqueTradeMap.has(key)) {
+      uniqueTradeMap.set(key, t.entryPrice * params.lots * params.lotSize);
+    }
+  }
+  const pnlByTrade = new Map<number, number>();
+  for (const t of snapshot.closedTrades) {
+    pnlByTrade.set(t.tradeId, (pnlByTrade.get(t.tradeId) ?? 0) + t.pnlInr);
+  }
+  for (const net of pnlByTrade.values()) {
+    if (net >= 0) winsCount += 1;
+    else lossesCount += 1;
+  }
+
+  const capValues = Array.from(uniqueTradeMap.values());
+  const capitalEmployedInr =
+    capValues.length > 0
+      ? Math.max(...capValues)
+      : 40 * params.lots * params.lotSize;
+  const netPnlInr = snapshot.totalRealizedPnl;
+  const dayRoiPct = capitalEmployedInr > 0 ? (netPnlInr / capitalEmployedInr) * 100 : 0;
+
+  return {
+    day,
+    snapshot,
+    dayOpen,
+    dayClose,
+    dayChangePct,
+    uniqueTradesCount: uniqueTradeMap.size,
+    winsCount,
+    lossesCount,
+    netPnlInr,
+    capitalEmployedInr,
+    dayRoiPct,
+  };
+}
+
 export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, isDark }) => {
   const [days, setDays] = useState<RecentBacktestDayDto[]>([]);
+  const [simulatedDays, setSimulatedDays] = useState<DaySimulatedResult[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [totalAvailable, setTotalAvailable] = useState<number | null>(null);
+  const [simProgress, setSimProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [spotTimeframe, setSpotTimeframe] = useState<'1m' | '5m'>('5m');
   const [showAllDaysTrades, setShowAllDaysTrades] = useState<boolean>(false);
+  const [showAllTableRows, setShowAllTableRows] = useState<boolean>(false);
+  const [dayFilter, setDayFilter] = useState<'ALL' | 'GREEN' | 'RED' | 'TRADED'>('ALL');
+  const [monthFilter, setMonthFilter] = useState<string>('ALL');
 
-  const loadFiveDays = useCallback(async () => {
+  const fetchRunRef = React.useRef<number>(0);
+  const simCacheRef = React.useRef<Map<string, DaySimulatedResult>>(new Map());
+
+  const loadFullYear = useCallback(async () => {
+    const runId = ++fetchRunRef.current;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
+
     try {
-      const res = await fetch('/api/backtest-5d?days=5');
-      const rawText = await res.text();
-      let json: {
-        ok: boolean;
-        days?: RecentBacktestDayDto[];
-        error?: string;
-      };
-      try {
-        json = JSON.parse(rawText) as {
+      const TARGET_DAYS = 255;
+      const CHUNK_DAYS = 50;
+      const MAX_PAGES = 7;
+      const byDate = new Map<string, RecentBacktestDayDto>();
+      let beforeCursor: string | null = null;
+
+      for (let page = 0; page < MAX_PAGES; page++) {
+        if (fetchRunRef.current !== runId) return;
+        const qs = new URLSearchParams({ days: String(CHUNK_DAYS) });
+        if (beforeCursor) qs.set('before', beforeCursor);
+
+        const res = await fetch(`/api/backtest-5d?${qs.toString()}`);
+        const rawText = await res.text();
+        let json: {
           ok: boolean;
           days?: RecentBacktestDayDto[];
+          hasMore?: boolean;
+          nextBefore?: string | null;
+          totalAvailable?: number;
           error?: string;
         };
-      } catch {
-        throw new Error(
-          `Server returned non-JSON response (HTTP ${res.status}): ${rawText.slice(0, 120)}`
+        try {
+          json = JSON.parse(rawText);
+        } catch {
+          throw new Error(
+            `Server returned non-JSON response (HTTP ${res.status}): ${rawText.slice(0, 120)}`
+          );
+        }
+        if (!res.ok || !json.ok || !json.days) {
+          throw new Error(json.error || `1-Year Backtest HTTP ${res.status}`);
+        }
+        if (fetchRunRef.current !== runId) return;
+
+        if (typeof json.totalAvailable === 'number' && json.totalAvailable > 0) {
+          setTotalAvailable(json.totalAvailable);
+        }
+
+        let added = 0;
+        for (const d of json.days) {
+          if (!byDate.has(d.dateStr)) {
+            byDate.set(d.dateStr, d);
+            added += 1;
+          }
+        }
+
+        const merged = Array.from(byDate.values()).sort((a, b) =>
+          b.dateStr.localeCompare(a.dateStr)
         );
+        if (merged.length > 0) {
+          setDays(merged);
+          setSelectedDate((prev) =>
+            prev && byDate.has(prev) ? prev : merged[0].dateStr
+          );
+        }
+
+        if (page === 0) {
+          setLoading(false);
+          if (merged.length === 0) {
+            throw new Error('No intraday Nifty 50 sessions were returned.');
+          }
+        }
+
+        if (!json.hasMore || !json.nextBefore || added === 0 || merged.length >= TARGET_DAYS) {
+          break;
+        }
+        setLoadingMore(true);
+        beforeCursor = json.nextBefore;
       }
-      if (!res.ok || !json.ok || !json.days || json.days.length === 0) {
-        throw new Error(json.error || `5-Day Backtest HTTP ${res.status}`);
-      }
-      setDays(json.days);
-      setSelectedDate((prev) =>
-        prev && json.days!.some((d) => d.dateStr === prev) ? prev : json.days![0].dateStr
-      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to fetch last 5 trading days');
+      if (fetchRunRef.current !== runId) return;
+      setError(err instanceof Error ? err.message : 'Unable to fetch 1-year trading history');
     } finally {
-      setLoading(false);
+      if (fetchRunRef.current === runId) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadFiveDays();
-  }, [loadFiveDays]);
+    void loadFullYear();
+    return () => {
+      fetchRunRef.current += 1;
+    };
+  }, [loadFullYear]);
 
-  const simulatedDays = useMemo<DaySimulatedResult[]>(() => {
-    return days.map((day) => {
-      const dayParams: StrategyParams = {
-        ...params,
-        expiryPrefix: day.expiryPrefix,
-      };
-      const snapshot = runSimulationUpToStep(
-        day.bars.length,
-        dayParams,
-        day.bars,
-        day.warmupBars,
-        false,
-        undefined,
-        {
-          indiaVix: day.vix,
-          forwardBasis: typeof day.forwardBasis === 'number' ? day.forwardBasis : 0,
-          todayDateIst: day.dateStr,
-          expiryDateStr: day.expiryDateStr,
-          realOptionCandles: day.realOptionCandles ?? null,
-          lockedStrikes:
-            !params.customCeStrike && !params.customPeStrike
-              ? day.realOptionSelection ?? null
-              : null,
-        }
-      );
+  const simParamsKey = useMemo(() => {
+    const { expiryPrefix: _ignored, ...rest } = params;
+    return JSON.stringify(rest);
+  }, [params]);
 
-      const firstBar = day.bars[0];
-      const lastBar = day.bars[day.bars.length - 1];
-      const dayOpen = firstBar ? firstBar[1] : 0;
-      const dayClose = lastBar ? lastBar[4] : 0;
-      const dayChangePct = dayOpen > 0 ? ((dayClose - dayOpen) / dayOpen) * 100 : 0;
+  // Non-blocking chunked replay so 250+ trading days never freeze the browser tab
+  useEffect(() => {
+    if (days.length === 0) {
+      setSimulatedDays([]);
+      setSimProgress(null);
+      return;
+    }
 
-      const uniqueTradeMap = new Map<string, number>();
-      let winsCount = 0;
-      let lossesCount = 0;
-      for (const t of snapshot.closedTrades) {
-        const key = `${t.tradeId}-${t.entryTime}-${t.side}`;
-        if (!uniqueTradeMap.has(key)) {
-          uniqueTradeMap.set(key, t.entryPrice * params.lots * params.lotSize);
-        }
+    let cancelled = false;
+    let timerId: number | null = null;
+    const results: DaySimulatedResult[] = new Array(days.length);
+    const pending: number[] = [];
+
+    for (let i = 0; i < days.length; i++) {
+      const d = days[i];
+      const key = `${simParamsKey}|${d.dateStr}|${d.bars.length}|${d.optionPriceSource ?? ''}`;
+      const cached = simCacheRef.current.get(key);
+      if (cached) {
+        results[i] = cached;
+      } else {
+        pending.push(i);
       }
-      // Group partial legs by tradeId for win/loss counting
-      const pnlByTrade = new Map<number, number>();
-      for (const t of snapshot.closedTrades) {
-        pnlByTrade.set(t.tradeId, (pnlByTrade.get(t.tradeId) ?? 0) + t.pnlInr);
-      }
-      for (const net of pnlByTrade.values()) {
-        if (net >= 0) winsCount += 1;
-        else lossesCount += 1;
-      }
+    }
 
-      const capValues = Array.from(uniqueTradeMap.values());
-      const capitalEmployedInr =
-        capValues.length > 0
-          ? Math.max(...capValues)
-          : 40 * params.lots * params.lotSize;
-      const netPnlInr = snapshot.totalRealizedPnl;
-      const dayRoiPct = capitalEmployedInr > 0 ? (netPnlInr / capitalEmployedInr) * 100 : 0;
+    // Limit cache growth across parameter tweaks
+    if (simCacheRef.current.size > 1600) {
+      simCacheRef.current.clear();
+    }
 
-      return {
-        day,
-        snapshot,
-        dayOpen,
-        dayClose,
-        dayChangePct,
-        uniqueTradesCount: uniqueTradeMap.size,
-        winsCount,
-        lossesCount,
-        netPnlInr,
-        capitalEmployedInr,
-        dayRoiPct,
-      };
-    });
-  }, [days, params]);
+    const commitReady = () => {
+      const ready = results.filter(Boolean);
+      setSimulatedDays(ready);
+    };
+
+    if (pending.length === 0) {
+      commitReady();
+      setSimProgress(null);
+      return;
+    }
+
+    const immediateReadyCount = days.length - pending.length;
+    if (immediateReadyCount > 0) {
+      commitReady();
+    }
+    setSimProgress({ done: immediateReadyCount, total: days.length });
+
+    let cursor = 0;
+    const BATCH_SIZE = 10;
+
+    const processBatch = () => {
+      if (cancelled) return;
+      const end = Math.min(pending.length, cursor + BATCH_SIZE);
+      for (; cursor < end; cursor++) {
+        const idx = pending[cursor];
+        const d = days[idx];
+        const key = `${simParamsKey}|${d.dateStr}|${d.bars.length}|${d.optionPriceSource ?? ''}`;
+        const res = simulateSingleDay(d, params);
+        simCacheRef.current.set(key, res);
+        results[idx] = res;
+      }
+      commitReady();
+      if (cursor < pending.length) {
+        setSimProgress({ done: immediateReadyCount + cursor, total: days.length });
+        timerId = window.setTimeout(processBatch, 0);
+      } else {
+        setSimProgress(null);
+      }
+    };
+
+    timerId = window.setTimeout(processBatch, 0);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [days, params, simParamsKey]);
+
+  const monthSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      { ym: string; days: number; trades: number; wins: number; netPnl: number }
+    >();
+    for (const d of simulatedDays) {
+      const ym = d.day.dateStr.slice(0, 7);
+      let entry = map.get(ym);
+      if (!entry) {
+        entry = { ym, days: 0, trades: 0, wins: 0, netPnl: 0 };
+        map.set(ym, entry);
+      }
+      entry.days += 1;
+      entry.trades += d.uniqueTradesCount;
+      entry.wins += d.winsCount;
+      entry.netPnl += d.netPnlInr;
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.ym.localeCompare(a.ym))
+      .map((m) => ({
+        ...m,
+        label: formatMonthLabel(m.ym),
+        winRate: m.trades > 0 ? Math.round((m.wins / m.trades) * 100) : 0,
+      }));
+  }, [simulatedDays]);
+
+  const scopedDays = useMemo(() => {
+    if (monthFilter === 'ALL') return simulatedDays;
+    return simulatedDays.filter((d) => d.day.dateStr.startsWith(monthFilter));
+  }, [simulatedDays, monthFilter]);
 
   const fiveDaySummary = useMemo(() => {
-    const totalPnl = simulatedDays.reduce((acc, d) => acc + d.netPnlInr, 0);
-    const totalTrades = simulatedDays.reduce((acc, d) => acc + d.uniqueTradesCount, 0);
-    const totalWins = simulatedDays.reduce((acc, d) => acc + d.winsCount, 0);
-    const totalLosses = simulatedDays.reduce((acc, d) => acc + d.lossesCount, 0);
-    const greenDays = simulatedDays.filter((d) => d.netPnlInr > 0).length;
-    const redDays = simulatedDays.filter((d) => d.netPnlInr < 0).length;
+    const totalPnl = scopedDays.reduce((acc, d) => acc + d.netPnlInr, 0);
+    const totalTrades = scopedDays.reduce((acc, d) => acc + d.uniqueTradesCount, 0);
+    const totalWins = scopedDays.reduce((acc, d) => acc + d.winsCount, 0);
+    const totalLosses = scopedDays.reduce((acc, d) => acc + d.lossesCount, 0);
+    const greenDays = scopedDays.filter((d) => d.netPnlInr > 0).length;
+    const redDays = scopedDays.filter((d) => d.netPnlInr < 0).length;
     const estCapital =
-      simulatedDays.length > 0
-        ? simulatedDays.reduce((acc, d) => acc + d.capitalEmployedInr, 0) / simulatedDays.length
+      scopedDays.length > 0
+        ? scopedDays.reduce((acc, d) => acc + d.capitalEmployedInr, 0) / scopedDays.length
         : 40 * params.lots * params.lotSize;
     const roiPct = estCapital > 0 ? (totalPnl / estCapital) * 100 : 0;
     const bestDay =
-      simulatedDays.length > 0
-        ? simulatedDays.reduce((best, cur) => (cur.netPnlInr > best.netPnlInr ? cur : best))
+      scopedDays.length > 0
+        ? scopedDays.reduce((best, cur) => (cur.netPnlInr > best.netPnlInr ? cur : best))
         : null;
     const worstDay =
-      simulatedDays.length > 0
-        ? simulatedDays.reduce((worst, cur) => (cur.netPnlInr < worst.netPnlInr ? cur : worst))
+      scopedDays.length > 0
+        ? scopedDays.reduce((worst, cur) => (cur.netPnlInr < worst.netPnlInr ? cur : worst))
         : null;
 
     return {
@@ -230,14 +410,66 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       bestDay,
       worstDay,
     };
-  }, [simulatedDays, params.lots, params.lotSize]);
+  }, [scopedDays, params.lots, params.lotSize]);
 
   const selectedResult = useMemo(() => {
     if (simulatedDays.length === 0) return null;
     return (
-      simulatedDays.find((d) => d.day.dateStr === selectedDate) ?? simulatedDays[0]
+      simulatedDays.find((d) => d.day.dateStr === selectedDate) ??
+      scopedDays[0] ??
+      simulatedDays[0]
     );
-  }, [simulatedDays, selectedDate]);
+  }, [simulatedDays, scopedDays, selectedDate]);
+
+  const momentumBreakdown = useMemo(() => {
+    const order = ['FAST MOVE', 'TRENDING', 'MODERATE', 'CHOPPY'] as const;
+    const buckets = new Map<string, { trades: number; wins: number; netPnl: number }>();
+    for (const k of order) buckets.set(k, { trades: 0, wins: 0, netPnl: 0 });
+    for (const d of scopedDays) {
+      const byTrade = new Map<
+        string,
+        { adx?: number; chop?: number; netPnl: number }
+      >();
+      for (const t of d.snapshot.closedTrades) {
+        const key = `${t.tradeId}-${t.entryTime}-${t.side}`;
+        const existing = byTrade.get(key);
+        if (existing) {
+          existing.netPnl += t.pnlInr;
+        } else {
+          byTrade.set(key, {
+            adx: t.entryAdx14,
+            chop: t.entryChop14,
+            netPnl: t.pnlInr,
+          });
+        }
+      }
+      for (const trade of byTrade.values()) {
+        const tag = getEntryMomentumBadge(trade.adx, trade.chop).label;
+        const b = buckets.get(tag);
+        if (!b) continue;
+        b.trades += 1;
+        if (trade.netPnl >= 0) b.wins += 1;
+        b.netPnl += trade.netPnl;
+      }
+    }
+    return order.map((label) => {
+      const b = buckets.get(label)!;
+      return {
+        label,
+        trades: b.trades,
+        wins: b.wins,
+        winRate: b.trades > 0 ? Math.round((b.wins / b.trades) * 100) : 0,
+        netPnl: b.netPnl,
+      };
+    });
+  }, [scopedDays]);
+
+  const filteredDays = useMemo(() => {
+    if (dayFilter === 'GREEN') return scopedDays.filter((d) => d.netPnlInr > 0);
+    if (dayFilter === 'RED') return scopedDays.filter((d) => d.netPnlInr < 0);
+    if (dayFilter === 'TRADED') return scopedDays.filter((d) => d.uniqueTradesCount > 0);
+    return scopedDays;
+  }, [scopedDays, dayFilter]);
 
   const consolidatedTrades = useMemo(() => {
     const rows: Array<{
@@ -247,7 +479,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       expiryPrefix: string;
       trade: SimulationSnapshot['closedTrades'][number];
     }> = [];
-    for (const d of simulatedDays) {
+    for (const d of scopedDays) {
       for (const t of d.snapshot.closedTrades) {
         rows.push({
           dateStr: d.day.dateStr,
@@ -259,7 +491,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       }
     }
     return rows;
-  }, [simulatedDays]);
+  }, [scopedDays]);
 
   const handleDownload5DayCsv = () => {
     if (consolidatedTrades.length === 0) return;
@@ -318,9 +550,10 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const newest = simulatedDays[0]?.day.dateStr ?? 'recent';
-    const oldest = simulatedDays[simulatedDays.length - 1]?.day.dateStr ?? '5d';
-    a.download = `nifty_916_last5days_${oldest}_to_${newest}.csv`;
+    const newest = scopedDays[0]?.day.dateStr ?? 'recent';
+    const oldest = scopedDays[scopedDays.length - 1]?.day.dateStr ?? '1y';
+    const prefix = monthFilter === 'ALL' ? `nifty_916_${scopedDays.length}days` : `nifty_916_${monthFilter}`;
+    a.download = `${prefix}_${oldest}_to_${newest}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -341,10 +574,10 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
     return (
       <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-10 text-center space-y-2">
         <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Loading Last 5 Trading Days (1-Min Candles + Option Strike Replay)...
+          Loading Last 1 Year of 1-Min Candles (Streaming in Chunks)...
         </p>
         <p className="text-xs text-slate-600 dark:text-slate-400">
-          Preparing Spot charts, SMA 30/31 cloud, &lt;₹40 CE/PE strike charts, SL, T1 (1:2) &amp; T2 (1:3) levels.
+          Preparing Spot charts, SMA 30/31 cloud, ATR/ADX/Choppiness stats, monthly breakdown &amp; SL/T1/T2 replay.
         </p>
       </div>
     );
@@ -355,13 +588,13 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       <div className="bg-white dark:bg-[#111827] border border-rose-300 dark:border-rose-800/70 rounded-lg p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">
-            Could Not Load Last 5 Days Data
+            Could Not Load 1-Year Backtest Data
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">{error}</p>
         </div>
         <button
           type="button"
-          onClick={() => void loadFiveDays()}
+          onClick={() => void loadFullYear()}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400"
         >
           <RefreshCw className="w-3.5 h-3.5" />
@@ -446,11 +679,34 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
-              Last {simulatedDays.length} Trading Days Full Replay (Spot + Strike Charts + SL/Target)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 font-display">
+                Last 1 Year Full Replay — {simulatedDays.length} Trading Days
+                {monthFilter !== 'ALL' ? ` (${formatMonthLabel(monthFilter)})` : ''}
+              </h2>
+              {(loadingMore || simProgress) && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-300/60 dark:border-amber-600/40 rounded px-2 py-0.5">
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                  {loadingMore
+                    ? `Loading ${days.length}/${totalAvailable ?? '~252'} days...`
+                    : `Replaying ${simProgress?.done}/${simProgress?.total}...`}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Exact closed-candle replay on 1-min Nifty 50 CASH history with SMA 30/31 cloud, &lt;₹40 CE/PE strikes,{' '}
+              Exact closed-candle replay on 1-min Nifty 50 CASH history
+              {simulatedDays.length > 0 && (
+                <>
+                  {' '}
+                  (<span className="font-mono">{simulatedDays[simulatedDays.length - 1]?.day.dateStr}</span> →{' '}
+                  <span className="font-mono">{simulatedDays[0]?.day.dateStr}</span>)
+                </>
+              )}{' '}
+              with SMA 30/31 cloud,{' '}
+              <strong className="text-slate-900 dark:text-slate-200">
+                Option &lt;₹40 Entry
+              </strong>
+              ,{' '}
               <strong className="text-slate-900 dark:text-slate-200">
                 SL ₹{params.maxRiskPts}/pt
               </strong>
@@ -466,19 +722,19 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
               <strong className="text-slate-900 dark:text-slate-200">
                 {maxTrades === 0 ? 'unlimited' : maxTrades} trades/day
               </strong>
-              . Adjusting SL or Lots above updates every day live.
+              .
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
-              onClick={() => void loadFiveDays()}
-              disabled={loading}
+              onClick={() => void loadFullYear()}
+              disabled={loading || loadingMore}
               className="flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{loading ? 'Refreshing...' : 'Refresh 5D'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingMore ? 'animate-spin' : ''}`} />
+              <span>{loading || loadingMore ? 'Loading...' : 'Refresh 1Y'}</span>
             </button>
             <button
               type="button"
@@ -487,16 +743,18 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
               className="flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export 5D CSV</span>
+              <span>
+                Export {monthFilter === 'ALL' ? `${scopedDays.length}D` : formatMonthLabel(monthFilter)} CSV
+              </span>
             </button>
           </div>
         </div>
 
-        {/* 5-Day Aggregate KPI Cards */}
+        {/* Aggregate KPI Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
           <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              5-Day Combined Net P&amp;L
+              {monthFilter === 'ALL' ? `${scopedDays.length}-Day` : formatMonthLabel(monthFilter)} Net P&amp;L
             </div>
             <div
               className={`mt-1 text-lg font-bold font-mono tabular-nums ${
@@ -518,7 +776,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
 
           <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              5-Day Trades &amp; Win Rate
+              {monthFilter === 'ALL' ? `${scopedDays.length}-Day` : formatMonthLabel(monthFilter)} Trades &amp; Win Rate
             </div>
             <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {fiveDaySummary.totalWins}W · {fiveDaySummary.totalLosses}L{' '}
@@ -562,20 +820,131 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
           </div>
         </div>
 
-        {/* 5 Trading Day Selector Cards */}
+        {/* Entry Momentum Performance Breakdown across all loaded days */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] font-mono tabular-nums">
+          {momentumBreakdown.map((mb) => {
+            const colorCls =
+              mb.label === 'FAST MOVE'
+                ? 'border-emerald-300/60 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                : mb.label === 'TRENDING'
+                ? 'border-sky-300/60 dark:border-sky-500/30 text-sky-700 dark:text-sky-400'
+                : mb.label === 'CHOPPY'
+                ? 'border-rose-300/60 dark:border-rose-500/30 text-rose-600 dark:text-rose-400'
+                : 'border-amber-300/60 dark:border-amber-500/30 text-amber-700 dark:text-amber-300';
+            return (
+              <div
+                key={mb.label}
+                className={`rounded-md bg-slate-50/70 dark:bg-[#0b0f17] border ${colorCls} px-3 py-2 flex items-center justify-between gap-2`}
+              >
+                <div>
+                  <div className="font-sans font-semibold text-[10px] tracking-wide">{mb.label}</div>
+                  <div className="text-slate-500 dark:text-slate-400">
+                    {mb.trades} trades · {mb.winRate}% win
+                  </div>
+                </div>
+                <div
+                  className={`font-bold ${
+                    mb.netPnl >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {formatInrSigned(mb.netPnl)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Monthly Breakdown Strip (Click any month to filter) */}
+        {monthSummaries.length > 1 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+              <span className="font-medium">Monthly Breakdown (click a month to filter):</span>
+              {monthFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setMonthFilter('ALL')}
+                  className="text-amber-700 dark:text-amber-400 hover:underline font-medium"
+                >
+                  Show All Months ({simulatedDays.length} days)
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+              {monthSummaries.map((m) => {
+                const active = monthFilter === m.ym;
+                const pos = m.netPnl >= 0;
+                return (
+                  <button
+                    key={m.ym}
+                    type="button"
+                    onClick={() => setMonthFilter((prev) => (prev === m.ym ? 'ALL' : m.ym))}
+                    className={`text-left rounded-md border px-2.5 py-2 font-mono tabular-nums transition-all ${
+                      active
+                        ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-500/10 ring-1 ring-amber-500/40'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0b0f17] hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="font-sans font-semibold text-slate-900 dark:text-slate-100">
+                        {m.label}
+                      </span>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {m.days}d
+                      </span>
+                    </div>
+                    <div
+                      className={`text-xs font-bold mt-0.5 ${
+                        pos ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {formatInrSigned(m.netPnl)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {m.trades} trades · {m.winRate}% win
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Trading Day Selector Cards (Filterable & Scrollable) */}
         <div>
-          <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <span className="text-xs font-medium text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-amber-500" />
-              Select any trading day to inspect Spot Chart, Strike Option Charts &amp; SL/Target lines:
+              Select any day ({filteredDays.length}/{scopedDays.length}) to inspect Spot Chart, Strike Charts &amp; SL/Target lines:
             </span>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              Newest → Oldest
-            </span>
+            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded text-[11px]">
+              {(
+                [
+                  ['ALL', `All (${scopedDays.length})`],
+                  ['GREEN', `Green (${fiveDaySummary.greenDays})`],
+                  ['RED', `Red (${fiveDaySummary.redDays})`],
+                  ['TRADED', 'Traded'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setDayFilter(key)}
+                  className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                    dayFilter === key
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-            {simulatedDays.map((item) => {
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 max-h-[290px] overflow-y-auto pr-1">
+            {filteredDays.map((item) => {
               const isSelected = item.day.dateStr === selectedResult.day.dateStr;
               const isPos = item.netPnlInr >= 0;
               const wdName = WEEKDAY_NAMES[item.day.weekday] ?? '';
@@ -990,13 +1359,13 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
         realFnoOptionData={Boolean(snap.realFnoOptionData)}
       />
 
-      {/* Selected Day Detailed Trade Execution Table + Option to Toggle All 5 Days */}
+      {/* Selected Day Detailed Trade Execution Table + Option to Toggle All Loaded Days */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
         <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
               {showAllDaysTrades
-                ? `All 5 Trading Days Trade Executions (${consolidatedTrades.length} legs)`
+                ? `${monthFilter === 'ALL' ? `All ${scopedDays.length} Trading Days` : formatMonthLabel(monthFilter)} Trade Executions (${consolidatedTrades.length} legs)`
                 : `${selectedResult.day.dateStr} Trade Executions (${snap.closedTrades.length} legs)`}
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -1024,13 +1393,13 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              All 5 Days ({consolidatedTrades.length})
+              {monthFilter === 'ALL' ? `All ${scopedDays.length} Days` : formatMonthLabel(monthFilter)} ({consolidatedTrades.length})
             </button>
           </div>
         </div>
 
         {(() => {
-          const rows = showAllDaysTrades
+          const allRows = showAllDaysTrades
             ? consolidatedTrades
             : snap.closedTrades.map((t) => ({
                 dateStr: selectedResult.day.dateStr,
@@ -1039,8 +1408,13 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                 expiryPrefix: selectedResult.day.expiryPrefix,
                 trade: t,
               }));
+          const rows =
+            showAllDaysTrades && !showAllTableRows && allRows.length > 250
+              ? allRows.slice(0, 250)
+              : allRows;
+          const hiddenCount = allRows.length - rows.length;
 
-          if (rows.length === 0) {
+          if (allRows.length === 0) {
             return (
               <div className="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
                 No trade executions recorded for this view.
@@ -1119,9 +1493,9 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
               </div>
 
               {/* Desktop Trade Table (>= md) */}
-              <div className="hidden md:block overflow-x-auto">
+              <div className={`hidden md:block overflow-x-auto ${showAllDaysTrades ? 'max-h-[540px] overflow-y-auto' : ''}`}>
                 <table className="w-full text-xs border-collapse">
-                  <thead>
+                  <thead className={showAllDaysTrades ? 'sticky top-0 z-10' : ''}>
                     <tr className="bg-slate-100 dark:bg-[#0b0f17] text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                       {showAllDaysTrades && <th className="py-2 px-3 text-left font-medium">Date</th>}
                       <th className="py-2 px-3 text-left font-medium">#</th>
@@ -1254,6 +1628,20 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
                   </tbody>
                 </table>
               </div>
+              {hiddenCount > 0 && (
+                <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800/70 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 bg-slate-50/70 dark:bg-[#0b0f17]">
+                  <span>
+                    Showing first {rows.length} of {allRows.length} execution legs (CSV exports all {allRows.length}).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTableRows(true)}
+                    className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Show all {allRows.length}
+                  </button>
+                </div>
+              )}
             </>
           );
         })()}

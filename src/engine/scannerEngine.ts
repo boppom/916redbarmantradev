@@ -944,6 +944,9 @@ export function runSimulationUpToStep(
   let ceCloudBlockLogged = false;
   let peOptCloseWaitLogged = false;
   let ceOptCloseWaitLogged = false;
+  let pePriceBlockLogged = false;
+  let cePriceBlockLogged = false;
+  const MAX_OPTION_ENTRY_PRICE = 40;
   const ceOptHistory: OptionCandle[] = [];
   const peOptHistory: OptionCandle[] = [];
   let ceOptRedBar5m: RedBarReference | null = null;
@@ -1755,11 +1758,30 @@ export function runSimulationUpToStep(
       }
 
       if (canOpenNewTrade()) {
-        if (smaBullish) {
+        const ceEntryLtp = getOptLtp(selectedStrikes.ceSymbol, bar.close, bar.timeStr, false, false);
+        if (!smaBullish) {
+          alerts.unshift({
+            id: `${bar.timeStr}-CE-FLIP-SMA-BLOCK`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: 'CE Flip Blocked (Bearish Red SMA 30/31)',
+            detail: `SMA-30 (${bar.sma30.toFixed(2)}) < SMA-31 (${bar.sma31.toFixed(2)}). Skipped counter-trend CE flip despite 5m bullish sweep.`,
+          });
+        } else if (!(ceEntryLtp > 0 && ceEntryLtp < MAX_OPTION_ENTRY_PRICE)) {
+          alerts.unshift({
+            id: `${bar.timeStr}-CE-FLIP-PRICE-BLOCK`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: `CE Flip Blocked (Option ₹${ceEntryLtp.toFixed(2)} ≥ ₹40)`,
+            detail: `${selectedStrikes.ceSymbol} closed at ₹${ceEntryLtp.toFixed(2)}. Entry price must be strictly below ₹40.`,
+            symbol: selectedStrikes.ceSymbol,
+          });
+        } else {
           const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
           ceArmed = false;
           ceCloudBlockLogged = false;
           ceOptCloseWaitLogged = false;
+          cePriceBlockLogged = false;
           activePos = openPosition(
             'CE',
             selectedStrikes.ceSymbol,
@@ -1769,14 +1791,6 @@ export function runSimulationUpToStep(
             'SWEEP',
             flipLots
           );
-        } else {
-          alerts.unshift({
-            id: `${bar.timeStr}-CE-FLIP-SMA-BLOCK`,
-            timeStr: bar.timeStr,
-            category: 'INFO',
-            title: 'CE Flip Blocked (Bearish Red SMA 30/31)',
-            detail: `SMA-30 (${bar.sma30.toFixed(2)}) < SMA-31 (${bar.sma31.toFixed(2)}). Skipped counter-trend CE flip despite 5m bullish sweep.`,
-          });
         }
       }
       continue;
@@ -1805,11 +1819,30 @@ export function runSimulationUpToStep(
       }
 
       if (canOpenNewTrade()) {
-        if (smaBearish) {
+        const peEntryLtp = getOptLtp(selectedStrikes.peSymbol, bar.close, bar.timeStr, false, false);
+        if (!smaBearish) {
+          alerts.unshift({
+            id: `${bar.timeStr}-PE-FLIP-SMA-BLOCK`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: 'PE Flip Blocked (Bullish Green SMA 30/31)',
+            detail: `SMA-30 (${bar.sma30.toFixed(2)}) >= SMA-31 (${bar.sma31.toFixed(2)}). Skipped counter-trend PE flip despite 5m bearish sweep.`,
+          });
+        } else if (!(peEntryLtp > 0 && peEntryLtp < MAX_OPTION_ENTRY_PRICE)) {
+          alerts.unshift({
+            id: `${bar.timeStr}-PE-FLIP-PRICE-BLOCK`,
+            timeStr: bar.timeStr,
+            category: 'INFO',
+            title: `PE Flip Blocked (Option ₹${peEntryLtp.toFixed(2)} ≥ ₹40)`,
+            detail: `${selectedStrikes.peSymbol} closed at ₹${peEntryLtp.toFixed(2)}. Entry price must be strictly below ₹40.`,
+            symbol: selectedStrikes.peSymbol,
+          });
+        } else {
           const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
           peArmed = false;
           peCloudBlockLogged = false;
           peOptCloseWaitLogged = false;
+          pePriceBlockLogged = false;
           activePos = openPosition(
             'PE',
             selectedStrikes.peSymbol,
@@ -1819,14 +1852,6 @@ export function runSimulationUpToStep(
             'SWEEP',
             flipLots
           );
-        } else {
-          alerts.unshift({
-            id: `${bar.timeStr}-PE-FLIP-SMA-BLOCK`,
-            timeStr: bar.timeStr,
-            category: 'INFO',
-            title: 'PE Flip Blocked (Bullish Green SMA 30/31)',
-            detail: `SMA-30 (${bar.sma30.toFixed(2)}) >= SMA-31 (${bar.sma31.toFixed(2)}). Skipped counter-trend PE flip despite 5m bearish sweep.`,
-          });
         }
       }
       continue;
@@ -1837,6 +1862,7 @@ export function runSimulationUpToStep(
       peArmed = true;
       peCloudBlockLogged = false;
       peOptCloseWaitLogged = false;
+      pePriceBlockLogged = false;
     } else if (smaBearish) {
       peCloudBlockLogged = false;
     }
@@ -1844,14 +1870,17 @@ export function runSimulationUpToStep(
       ceArmed = true;
       ceCloudBlockLogged = false;
       ceOptCloseWaitLogged = false;
+      cePriceBlockLogged = false;
     } else if (smaBullish) {
       ceCloudBlockLogged = false;
     }
 
-    // Rule 4: Standard Closed-Candle Entry Signals (Spot >/< 5m RB + Option CLOSED above 5m Opt RB High + SMA 30/31 aligned)
+    // Rule 4: Standard Closed-Candle Entry Signals (Spot >/< 5m RB + Option CLOSED above 5m Opt RB High + Option < ₹40 + SMA 30/31 aligned)
     if (!activePos && !closedThisBar && canOpenNewTrade()) {
       if (peArmed && bar.close < redBar5m.low) {
         const peOptConfirm = getOptionCloseConfirmation(selectedStrikes.peSymbol, 'PE', bar, 'ENTRY');
+        const peEntryLtp = getOptLtp(selectedStrikes.peSymbol, bar.close, bar.timeStr, false, false);
+        if (peEntryLtp > 0 && peEntryLtp < MAX_OPTION_ENTRY_PRICE) pePriceBlockLogged = false;
         if (!smaBearish) {
           if (!peCloudBlockLogged) {
             peCloudBlockLogged = true;
@@ -1863,10 +1892,35 @@ export function runSimulationUpToStep(
               detail: `SMA-30 (${bar.sma30.toFixed(2)}) >= SMA-31 (${bar.sma31.toFixed(2)}). Waiting for bearish red cloud before PE entry.`,
             });
           }
-        } else if (peOptConfirm.confirmed) {
+        } else if (!peOptConfirm.confirmed) {
+          if (!peOptCloseWaitLogged) {
+            peOptCloseWaitLogged = true;
+            alerts.unshift({
+              id: `${bar.timeStr}-PE-OPT-CLOSE-WAIT`,
+              timeStr: bar.timeStr,
+              category: 'INFO',
+              title: 'PE Waiting: Option Close Below Trigger',
+              detail: `${peOptConfirm.reason}. Candle closing strictly above option price level is required before PE entry.`,
+              symbol: selectedStrikes.peSymbol,
+            });
+          }
+        } else if (!(peEntryLtp > 0 && peEntryLtp < MAX_OPTION_ENTRY_PRICE)) {
+          if (!pePriceBlockLogged) {
+            pePriceBlockLogged = true;
+            alerts.unshift({
+              id: `${bar.timeStr}-PE-PRICE-BLOCK`,
+              timeStr: bar.timeStr,
+              category: 'INFO',
+              title: `PE Entry Blocked (Option ₹${peEntryLtp.toFixed(2)} ≥ ₹40)`,
+              detail: `${selectedStrikes.peSymbol} closed at ₹${peEntryLtp.toFixed(2)}. Only option entries strictly below ₹40 are allowed.`,
+              symbol: selectedStrikes.peSymbol,
+            });
+          }
+        } else {
           peArmed = false;
           peCloudBlockLogged = false;
           peOptCloseWaitLogged = false;
+          pePriceBlockLogged = false;
           activePos = openPosition(
             'PE',
             selectedStrikes.peSymbol,
@@ -1875,19 +1929,11 @@ export function runSimulationUpToStep(
             'PE BUY SIGNAL',
             'SIGNAL'
           );
-        } else if (!peOptCloseWaitLogged) {
-          peOptCloseWaitLogged = true;
-          alerts.unshift({
-            id: `${bar.timeStr}-PE-OPT-CLOSE-WAIT`,
-            timeStr: bar.timeStr,
-            category: 'INFO',
-            title: 'PE Waiting: Option Close Below Trigger',
-            detail: `${peOptConfirm.reason}. Candle closing strictly above option price level is required before PE entry.`,
-            symbol: selectedStrikes.peSymbol,
-          });
         }
       } else if (ceArmed && bar.close > redBar5m.high) {
         const ceOptConfirm = getOptionCloseConfirmation(selectedStrikes.ceSymbol, 'CE', bar, 'ENTRY');
+        const ceEntryLtp = getOptLtp(selectedStrikes.ceSymbol, bar.close, bar.timeStr, false, false);
+        if (ceEntryLtp > 0 && ceEntryLtp < MAX_OPTION_ENTRY_PRICE) cePriceBlockLogged = false;
         if (!smaBullish) {
           if (!ceCloudBlockLogged) {
             ceCloudBlockLogged = true;
@@ -1899,10 +1945,35 @@ export function runSimulationUpToStep(
               detail: `SMA-30 (${bar.sma30.toFixed(2)}) < SMA-31 (${bar.sma31.toFixed(2)}). Waiting for bullish green cloud before CE entry.`,
             });
           }
-        } else if (ceOptConfirm.confirmed) {
+        } else if (!ceOptConfirm.confirmed) {
+          if (!ceOptCloseWaitLogged) {
+            ceOptCloseWaitLogged = true;
+            alerts.unshift({
+              id: `${bar.timeStr}-CE-OPT-CLOSE-WAIT`,
+              timeStr: bar.timeStr,
+              category: 'INFO',
+              title: 'CE Waiting: Option Close Below Trigger',
+              detail: `${ceOptConfirm.reason}. Candle closing strictly above option price level is required before CE entry.`,
+              symbol: selectedStrikes.ceSymbol,
+            });
+          }
+        } else if (!(ceEntryLtp > 0 && ceEntryLtp < MAX_OPTION_ENTRY_PRICE)) {
+          if (!cePriceBlockLogged) {
+            cePriceBlockLogged = true;
+            alerts.unshift({
+              id: `${bar.timeStr}-CE-PRICE-BLOCK`,
+              timeStr: bar.timeStr,
+              category: 'INFO',
+              title: `CE Entry Blocked (Option ₹${ceEntryLtp.toFixed(2)} ≥ ₹40)`,
+              detail: `${selectedStrikes.ceSymbol} closed at ₹${ceEntryLtp.toFixed(2)}. Only option entries strictly below ₹40 are allowed.`,
+              symbol: selectedStrikes.ceSymbol,
+            });
+          }
+        } else {
           ceArmed = false;
           ceCloudBlockLogged = false;
           ceOptCloseWaitLogged = false;
+          cePriceBlockLogged = false;
           activePos = openPosition(
             'CE',
             selectedStrikes.ceSymbol,
@@ -1911,16 +1982,6 @@ export function runSimulationUpToStep(
             'CE BUY SIGNAL',
             'SIGNAL'
           );
-        } else if (!ceOptCloseWaitLogged) {
-          ceOptCloseWaitLogged = true;
-          alerts.unshift({
-            id: `${bar.timeStr}-CE-OPT-CLOSE-WAIT`,
-            timeStr: bar.timeStr,
-            category: 'INFO',
-            title: 'CE Waiting: Option Close Below Trigger',
-            detail: `${ceOptConfirm.reason}. Candle closing strictly above option price level is required before CE entry.`,
-            symbol: selectedStrikes.ceSymbol,
-          });
         }
       }
     }

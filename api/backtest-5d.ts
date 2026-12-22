@@ -250,46 +250,77 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   try {
     const q = req.query ?? {};
     const rawDays = Array.isArray(q.days) ? q.days[0] : q.days;
-    const numDays = Math.max(1, Math.min(10, Number(rawDays) || 5));
+    const rawBefore = Array.isArray(q.before) ? q.before[0] : q.before;
+    const beforeDateStr =
+      typeof rawBefore === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawBefore.trim())
+        ? rawBefore.trim()
+        : null;
+    const numDays = Math.max(1, Math.min(260, Number(rawDays) || 50));
 
     const now = Date.now();
-    const win1Start = now - 18 * 86_400_000;
-    const win1End = now - 8 * 86_400_000;
-    const win2Start = now - 9 * 86_400_000;
-    const win2End = now;
+    const yearCutoffMs = now - 372 * 86_400_000;
+    let windowEndMs = now;
+    if (beforeDateStr) {
+      const [by, bm, bd] = beforeDateStr.split('-').map(Number);
+      // Anchor to end of the day immediately before beforeDateStr in IST
+      const beforeStartUtcMs = Date.UTC(by, bm - 1, bd, 18, 30, 0) - 86_400_000;
+      windowEndMs = Math.min(now, beforeStartUtcMs);
+    }
 
-    const [vixJson, yahooNiftyJson, g1, g2, chainJson] = await Promise.all([
-      fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5EINDIAVIX?interval=1d&range=1mo', {
-        headers: HEADERS,
-        signal: AbortSignal.timeout(5500),
-      })
-        .then((r) => (r.ok ? (r.json() as Promise<YahooChartJson>) : null))
-        .catch(() => null),
-      fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=8d', {
+    const ranges: Array<[number, number]> = [];
+    if (numDays <= 10 && !beforeDateStr) {
+      ranges.push([now - 18 * 86_400_000, now - 8 * 86_400_000]);
+      ranges.push([now - 9 * 86_400_000, now]);
+    } else {
+      const spanDays = Math.ceil(numDays * 1.65) + 18;
+      const windowStartMs = Math.max(yearCutoffMs, windowEndMs - spanDays * 86_400_000);
+      for (let end = windowEndMs; end > windowStartMs; end -= 7 * 86_400_000) {
+        ranges.push([Math.max(windowStartMs, end - 8 * 86_400_000), end]);
+      }
+    }
+
+    const vixRange = numDays <= 10 && !beforeDateStr ? '1mo' : '1y';
+    const [vixJson, yahooNiftyJson, chainJson] = await Promise.all([
+      fetch(`https://query1.finance.yahoo.com/v8/finance/chart/%5EINDIAVIX?interval=1d&range=${vixRange}`, {
         headers: HEADERS,
         signal: AbortSignal.timeout(6500),
       })
         .then((r) => (r.ok ? (r.json() as Promise<YahooChartJson>) : null))
         .catch(() => null),
-      fetch(
-        `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY?endTimeInMillis=${win1End}&intervalInMinutes=1&startTimeInMillis=${win1Start}`,
-        { headers: HEADERS, signal: AbortSignal.timeout(6000) }
-      )
-        .then((r) => (r.ok ? (r.json() as Promise<GrowwChartJson>) : null))
-        .catch(() => null),
-      fetch(
-        `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY?endTimeInMillis=${win2End}&intervalInMinutes=1&startTimeInMillis=${win2Start}`,
-        { headers: HEADERS, signal: AbortSignal.timeout(6000) }
-      )
-        .then((r) => (r.ok ? (r.json() as Promise<GrowwChartJson>) : null))
-        .catch(() => null),
-      fetch('https://groww.in/v1/api/option_chain_service/v1/option_chain/nifty', {
-        headers: HEADERS,
-        signal: AbortSignal.timeout(4500),
-      })
-        .then((r) => (r.ok ? (r.json() as Promise<GrowwOptionChainJson>) : null))
-        .catch(() => null),
+      !beforeDateStr
+        ? fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=8d', {
+            headers: HEADERS,
+            signal: AbortSignal.timeout(6500),
+          })
+            .then((r) => (r.ok ? (r.json() as Promise<YahooChartJson>) : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+      !beforeDateStr
+        ? fetch('https://groww.in/v1/api/option_chain_service/v1/option_chain/nifty', {
+            headers: HEADERS,
+            signal: AbortSignal.timeout(4500),
+          })
+            .then((r) => (r.ok ? (r.json() as Promise<GrowwOptionChainJson>) : null))
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
+
+    const growwResults: Array<GrowwChartJson | null> = [];
+    const batchSize = 8;
+    for (let i = 0; i < ranges.length; i += batchSize) {
+      const batch = ranges.slice(i, i + batchSize);
+      const resBatch = await Promise.all(
+        batch.map(([s, e]) =>
+          fetch(
+            `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY?endTimeInMillis=${e}&intervalInMinutes=1&startTimeInMillis=${s}`,
+            { headers: HEADERS, signal: AbortSignal.timeout(7500) }
+          )
+            .then((r) => (r.ok ? (r.json() as Promise<GrowwChartJson>) : null))
+            .catch(() => null)
+        )
+      );
+      growwResults.push(...resBatch);
+    }
 
     const vixByDate = new Map<string, number>();
     const vixRes = vixJson?.chart?.result?.[0];
@@ -336,7 +367,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       });
     }
 
-    for (const json of [g1, g2]) {
+    for (const json of growwResults) {
       const candles = json?.candles;
       if (!candles || candles.length === 0) continue;
       for (const c of candles) {
@@ -396,7 +427,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     }
 
     if (parsedDays.length === 0) {
-      throw new Error('Unable to load recent 5-day 1-minute Nifty 50 candles.');
+      throw new Error('Unable to load recent 1-minute Nifty 50 candles.');
     }
 
     // Extract active expiryPrefix & live forwardBasis from Groww option chain
@@ -421,9 +452,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       );
     }
 
-    const startIdx = Math.max(0, parsedDays.length - numDays);
+    let endExclusive = parsedDays.length;
+    if (beforeDateStr) {
+      while (endExclusive > 0 && parsedDays[endExclusive - 1].dateStr >= beforeDateStr) {
+        endExclusive -= 1;
+      }
+    }
+    const startIdx = Math.max(0, endExclusive - numDays);
     const baseDays = [];
-    for (let i = parsedDays.length - 1; i >= startIdx; i--) {
+    for (let i = endExclusive - 1; i >= startIdx; i--) {
       const day = parsedDays[i];
       const prevDay = i > 0 ? parsedDays[i - 1] : null;
       const { expiryPrefix, expiryDateStr } = getTuesdayExpiryForDate(day.dateStr);
@@ -437,6 +474,29 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         bars: day.bars.map(toTuple),
         warmupBars: prevDay ? prevDay.bars.slice(-35).map(toTuple) : [],
       });
+    }
+
+    const oldestReturned = baseDays.length > 0 ? baseDays[baseDays.length - 1].dateStr : null;
+    const cutoffDateStr = toIstStamp(Math.floor(yearCutoffMs / 1000)).dateStr;
+    const hasMore =
+      startIdx > 0 || Boolean(oldestReturned && oldestReturned > cutoffDateStr && baseDays.length >= numDays);
+
+    if (beforeDateStr) {
+      const olderDays: RecentBacktestDay[] = baseDays.map((day) => ({
+        ...day,
+        forwardBasis: 0,
+        optionPriceSource: 'ESTIMATED_BS',
+        realOptionCandles: null,
+        realOptionSelection: null,
+      }));
+      res.setHeader('Cache-Control', 's-maxage=3600, stale-while-revalidate=7200');
+      res.status(200).json({
+        ok: true,
+        days: olderDays,
+        hasMore,
+        nextBefore: oldestReturned,
+      });
+      return;
     }
 
     // Fetch real NSE F&O 1-minute option candles for active-expiry days in parallel
@@ -568,12 +628,20 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       });
     }
 
-    res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=180');
-    res.status(200).json({ ok: true, days });
+    res.setHeader(
+      'Cache-Control',
+      numDays > 10 ? 's-maxage=300, stale-while-revalidate=600' : 's-maxage=60, stale-while-revalidate=180'
+    );
+    res.status(200).json({
+      ok: true,
+      days,
+      hasMore,
+      nextBefore: oldestReturned,
+    });
   } catch (err) {
     res.status(502).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'Unable to fetch last 5 trading days',
+      error: err instanceof Error ? err.message : 'Unable to fetch recent trading days',
     });
   }
 }
