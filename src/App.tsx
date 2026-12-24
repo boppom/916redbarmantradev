@@ -1689,17 +1689,17 @@ export default function App() {
             )}
           </div>
 
-          {/* KPI 3: ₹40 Rule Selected Strikes */}
+          {/* KPI 3: ₹30–₹50 Entry-Time Strikes */}
           <div className="col-span-2 sm:col-span-1 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3 sm:p-4">
             <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
               <span className="truncate">
                 {params.customCeStrike || params.customPeStrike
                   ? 'Pinned Strikes'
                   : snapshot.realFnoOptionData
-                  ? '<₹40 Strikes (Real NSE)'
+                  ? '₹30–₹50 Strikes (Real NSE)'
                   : !isUsingLiveBars && !isUsingLastSessionPreview
                   ? 'Demo Strikes (BS Est.)'
-                  : `<₹40 Strikes (${params.expiryPrefix})`}
+                  : `₹30–₹50 Strikes (${params.expiryPrefix})`}
               </span>
               <span
                 className={`truncate font-medium ${

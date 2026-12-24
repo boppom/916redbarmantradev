@@ -302,8 +302,8 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </span>
             <span className="ml-2 text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
               {timeframe === '5m'
-                ? '5m Observation (SMA-30/31 + 1m Red Bar) · Entry on 1m'
-                : '1-Minute Closed Candles (Entry Execution)'}
+                ? '5-Minute Execution (Entry, Exit, Sweep & Strike Lock)'
+                : '1-Minute Observation Only (No Trade Execution)'}
             </span>
           </div>
 
@@ -376,7 +376,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            5m Filter
+            5m Execution
           </button>
           <button
             type="button"
@@ -387,7 +387,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            1m Entry
+            1m Observe
           </button>
         </div>
       </div>
@@ -506,8 +506,8 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </g>
           )}
 
-          {/* 1-Min First Red Bar Confirmation Reference (right-aligned so never overlaps primary 5m RB) */}
-          {redBar1m && (() => {
+          {/* 1-Min First Red Bar Observation Reference (shown on 1m Observe view only) */}
+          {timeframe === '1m' && redBar1m && (() => {
             const rb1HighColor = isDark ? '#22d3ee' : '#0284c7';
             const rb1MidColor = isDark ? '#c084fc' : '#7c3aed';
             const rb1LowColor = isDark ? '#fb923c' : '#ea580c';
@@ -538,7 +538,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
                   fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  1m CONFIRM H {redBar1m.high.toFixed(1)}
+                  1m OBS H {redBar1m.high.toFixed(1)}
                 </text>
 
                 <line
@@ -578,7 +578,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
                   fontSize="9.5"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  1m CONFIRM L {redBar1m.low.toFixed(1)}
+                  1m OBS L {redBar1m.low.toFixed(1)}
                 </text>
               </g>
             );
@@ -629,13 +629,13 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             const cx = xCenter(idx);
             const isGreen = bar.close >= bar.open;
             const isIgnored0915 = bar.timeStr === '09:15';
+            // Mark ONLY the single 1st Red Bar candle post-09:15 (never box multiple bars inside a 5m bucket)
             const isLockedBar =
               !isIgnored0915 &&
+              timeframe === '5m' &&
               activeRedBar !== null &&
-              (timeframe === '5m'
-                ? activeRedBar.barTime === bar.timeStr
-                : toFiveMinBucket(bar.timeStr) === activeRedBar.barTime);
-            const isLocked5mBar =
+              activeRedBar.barTime === bar.timeStr;
+            const isLocked1mBar =
               !isIgnored0915 &&
               timeframe === '1m' &&
               redBar1m !== null &&
@@ -675,33 +675,59 @@ export const SpotChart: React.FC<SpotChartProps> = ({
                   fill="transparent"
                 />
 
-                {/* Locked First Red Bar Highlight Column */}
+                {/* Single 1st 5-Min Red Bar Highlight Column (post-09:15 ignored) */}
                 {isLockedBar && (
-                  <rect
-                    x={cx - candleW / 2 - 3}
-                    y={yScale(bar.high) - 4}
-                    width={candleW + 6}
-                    height={Math.max(8, yScale(bar.low) - yScale(bar.high) + 8)}
-                    fill="none"
-                    stroke="#f59e0b"
-                    strokeWidth="1.25"
-                    rx="2"
-                  />
+                  <g>
+                    <rect
+                      x={cx - candleW / 2 - 3}
+                      y={yScale(bar.high) - 4}
+                      width={candleW + 6}
+                      height={Math.max(8, yScale(bar.low) - yScale(bar.high) + 8)}
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth="1.35"
+                      rx="2"
+                    />
+                    <text
+                      x={cx}
+                      y={wickTop - 8}
+                      textAnchor="middle"
+                      fill={midColor}
+                      fontSize="9"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      1st RB
+                    </text>
+                  </g>
                 )}
 
-                {/* Locked 5-Min Red Bar (09:20+) Highlight Column */}
-                {isLocked5mBar && (
-                  <rect
-                    x={cx - candleW / 2 - 5}
-                    y={yScale(bar.high) - 6}
-                    width={candleW + 10}
-                    height={Math.max(12, yScale(bar.low) - yScale(bar.high) + 12)}
-                    fill="none"
-                    stroke={isDark ? '#22d3ee' : '#0284c7'}
-                    strokeWidth="1.35"
-                    strokeDasharray="4 2"
-                    rx="2"
-                  />
+                {/* Single 1st 1-Min Red Bar Observation Highlight Column (post-09:15 ignored) */}
+                {isLocked1mBar && (
+                  <g>
+                    <rect
+                      x={cx - candleW / 2 - 4}
+                      y={yScale(bar.high) - 5}
+                      width={candleW + 8}
+                      height={Math.max(10, yScale(bar.low) - yScale(bar.high) + 10)}
+                      fill="none"
+                      stroke={isDark ? '#22d3ee' : '#0284c7'}
+                      strokeWidth="1.35"
+                      strokeDasharray="4 2"
+                      rx="2"
+                    />
+                    <text
+                      x={cx}
+                      y={wickTop - 9}
+                      textAnchor="middle"
+                      fill={isDark ? '#22d3ee' : '#0284c7'}
+                      fontSize="9"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      1st RB
+                    </text>
+                  </g>
                 )}
 
                 {/* Wick */}
@@ -840,13 +866,13 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             <span>09:15 (1m &amp; 5m): Hatched / Ignored</span>
             <span aria-hidden="true">·</span>
             <span className="text-amber-700 dark:text-amber-300">
-              Amber Box: 5m Red Bar (Entry/Exit)
+              Amber Box: 1st 5m Red Bar (Post 09:15 Ignored)
             </span>
             {redBar1m && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-sky-700 dark:text-cyan-300">
-                  1m Confirm ({redBar1m.barTime}): H {redBar1m.high.toFixed(0)} · M {redBar1m.mid.toFixed(0)} · L {redBar1m.low.toFixed(0)}
+                  1m Obs ({redBar1m.barTime}): H {redBar1m.high.toFixed(0)} · M {redBar1m.mid.toFixed(0)} · L {redBar1m.low.toFixed(0)}
                 </span>
               </>
             )}
@@ -859,7 +885,7 @@ export const SpotChart: React.FC<SpotChartProps> = ({
             </span>
           </div>
           <span className="font-mono tabular-nums text-slate-500">
-            <span className="sm:hidden">Swipe chart ↔ · </span>Entry/Exit: 5m Red Bar · Confirm: 1m Red Bar
+            <span className="sm:hidden">Swipe chart ↔ · </span>All Execution: 5m Only · 1m: Observation
           </span>
         </div>
       </div>

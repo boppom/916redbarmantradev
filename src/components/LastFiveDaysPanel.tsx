@@ -704,7 +704,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
               )}{' '}
               with SMA 30/31 cloud,{' '}
               <strong className="text-slate-900 dark:text-slate-200">
-                Option &lt;₹40 Entry
+                Option ₹30–₹50 Entry-Time Lock
               </strong>
               ,{' '}
               <strong className="text-slate-900 dark:text-slate-200">
@@ -1033,7 +1033,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
         </div>
       </section>
 
-      {/* Selected Day Reference Strip (Red Bars + Locked <40 Strikes + Exact SL / T1 / T2 Levels) */}
+      {/* Selected Day Reference Strip (Red Bars + Active ₹30–₹50 Strikes + Exact SL / T1 / T2 Levels) */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800/80">
           <div>
@@ -1064,11 +1064,11 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
           </button>
         </div>
 
-        {/* 4 Level Cards: 5m Spot RB (Entry/Exit), 1m Spot RB (Confirmation), Locked <40 Strikes, Day Net Result */}
+        {/* 4 Level Cards: 5m Spot RB (Execution), 1m Spot RB (Observation), Active ₹30–₹50 Strikes, Day Net Result */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
           <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-amber-300/70 dark:border-amber-700/50 p-3">
             <div className="text-[11px] font-sans font-semibold text-amber-700 dark:text-amber-300">
-              5-Min Red Bar — Entry/Exit {snap.redBar5m ? `(${snap.redBar5m.barTime} IST)` : ''}
+              1st 5-Min Red Bar — Execution {snap.redBar5m ? `(${snap.redBar5m.barTime} IST)` : ''}
             </div>
             {snap.redBar5m ? (
               <div className="mt-1.5 space-y-0.5">
@@ -1092,7 +1092,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
 
           <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3">
             <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-              1-Min Red Bar — Confirm Only {snap.redBar1m ? `(${snap.redBar1m.barTime} IST)` : ''}
+              1st 1-Min Red Bar — Observe Only {snap.redBar1m ? `(${snap.redBar1m.barTime} IST)` : ''}
             </div>
             {snap.redBar1m ? (
               <div className="mt-1.5 space-y-0.5">
@@ -1116,7 +1116,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
 
           <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3">
             <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-              Locked &lt;₹40 Option Strikes {snap.selectedStrikes ? `(@ ${snap.selectedStrikes.lockedAtTime})` : ''}
+              Active ₹30–₹50 Option Strikes {snap.selectedStrikes ? `(@ ${snap.selectedStrikes.lockedAtTime})` : ''}
             </div>
             {snap.selectedStrikes ? (
               <div className="mt-1.5 space-y-2">
@@ -1339,7 +1339,7 @@ export const LastFiveDaysPanel: React.FC<LastFiveDaysPanelProps> = ({ params, is
         isDark={isDark}
       />
 
-      {/* Interactive <40 CE & PE Strike Option Charts with SL / 1:1 / T1 / T2 Lines */}
+      {/* Interactive ₹30–₹50 CE & PE Strike Option Charts with SL / 1:1 / T1 / T2 Lines */}
       <OptionChart
         selectedStrikes={snap.selectedStrikes}
         ceCandles={snap.ceCandles}

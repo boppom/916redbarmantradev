@@ -370,23 +370,23 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
           )}
         </div>
 
-        {/* Option First Red Bar Summary (primary 5m Red Bar close trigger + 1m confirmation) */}
+        {/* Option First Red Bar Summary (5m execution trigger + 1m observation) */}
         <div className="text-[11px] font-mono tabular-nums">
           {fiveMinRedBar ? (
             <span className="text-amber-700 dark:text-amber-300 font-medium">
-              5m RB ({fiveMinRedBar.barTime}): H ₹{fiveMinRedBar.high.toFixed(1)} · M ₹
+              5m 1st RB ({fiveMinRedBar.barTime}): H ₹{fiveMinRedBar.high.toFixed(1)} · M ₹
               {fiveMinRedBar.mid.toFixed(1)} · L ₹{fiveMinRedBar.low.toFixed(1)}
               {activeRedBar ? (
                 <span className="ml-2 text-sky-700 dark:text-cyan-300">
-                  | 1m Confirm ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)}
+                  | 1m Obs ({activeRedBar.barTime}): H ₹{activeRedBar.high.toFixed(1)}
                 </span>
               ) : null}
             </span>
           ) : (
             <span className="text-slate-500 dark:text-slate-400">
               {activeRedBar
-                ? `5m RB: Scanning 09:20+ · 1m Confirm (${activeRedBar.barTime}): H ₹${activeRedBar.high.toFixed(1)}`
-                : '5m RB: Scanning 09:20+ · 1m Confirm: 09:16+...'}
+                ? `5m 1st RB: Scanning 09:20+ · 1m Obs (${activeRedBar.barTime}): H ₹${activeRedBar.high.toFixed(1)}`
+                : '5m 1st RB: Scanning 09:20+ · 1m Obs: 09:16+...'}
             </span>
           )}
         </div>
@@ -558,8 +558,8 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               </g>
             )}
 
-            {/* Secondary 1-Min Option Red Bar Confirmation Reference */}
-            {activeRedBar && (() => {
+            {/* Secondary 1-Min Option Red Bar Observation Reference (1m view only) */}
+            {timeframe === '1m' && activeRedBar && (() => {
               const rb1HighColor = isDark ? '#22d3ee' : '#0284c7';
               const labelX = padLeft + plotW * 0.5;
               return (
@@ -582,7 +582,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                     fontSize="9"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    1m CONFIRM H ₹{activeRedBar.high.toFixed(1)}
+                    1m OBS H ₹{activeRedBar.high.toFixed(1)}
                   </text>
                 </g>
               );
@@ -733,13 +733,13 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
               const cx = xCenter(idx);
               const isGreen = bar.close >= bar.open;
               const isIgnored0915 = bar.timeStr === '09:15';
+              // Mark ONLY the single 1st Red Bar candle post-09:15 (never mark all red bars or all 5 candles in a 5m bucket)
               const isLockedRedBar =
                 !isIgnored0915 &&
+                timeframe === '5m' &&
                 fiveMinRedBar !== null &&
-                (timeframe === '5m'
-                  ? fiveMinRedBar.barTime === bar.timeStr
-                  : toFiveMinBucket(bar.timeStr) === fiveMinRedBar.barTime);
-              const isLocked5mRedBar =
+                fiveMinRedBar.barTime === bar.timeStr;
+              const isLocked1mRedBar =
                 !isIgnored0915 &&
                 timeframe === '1m' &&
                 activeRedBar !== null &&
@@ -782,7 +782,7 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                     />
                   )}
 
-                  {/* 5-Min First Red Bar (09:20+) Primary Highlight Column */}
+                  {/* Single 1st 5-Min Red Bar (post-09:15 ignored) Primary Highlight Column */}
                   {isLockedRedBar && (
                     <rect
                       x={cx - candleW / 2 - 3}
@@ -796,13 +796,13 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                     />
                   )}
 
-                  {/* 1-Min Confirmation Red Bar Dashed Highlight Column */}
-                  {isLocked5mRedBar && (
+                  {/* Single 1st 1-Min Red Bar Observation Highlight Column (post-09:15 ignored) */}
+                  {isLocked1mRedBar && (
                     <rect
-                      x={cx - candleW / 2 - 5}
-                      y={wickTop - 6}
-                      width={candleW + 10}
-                      height={Math.max(12, wickBottom - wickTop + 12)}
+                      x={cx - candleW / 2 - 4}
+                      y={wickTop - 5}
+                      width={candleW + 8}
+                      height={Math.max(10, wickBottom - wickTop + 10)}
                       fill="none"
                       stroke={isDark ? '#22d3ee' : '#0284c7'}
                       strokeWidth="1.35"
@@ -854,21 +854,21 @@ const SingleOptionChart: React.FC<SingleOptionChartProps> = ({
                       fontWeight="700"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      RED BAR
+                      1st RB
                     </text>
                   )}
 
-                  {isLocked5mRedBar && !isLockedRedBar && (
+                  {isLocked1mRedBar && (
                     <text
                       x={cx}
-                      y={wickTop - 8}
+                      y={wickTop - 9}
                       textAnchor="middle"
                       fill={isDark ? '#22d3ee' : '#0284c7'}
                       fontSize="9"
                       fontWeight="700"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      5m RB
+                      1st RB
                     </text>
                   )}
 
@@ -1006,7 +1006,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Options Premium Charts (Below ₹40)
+            Options Premium Charts (₹30–₹50 Band)
           </span>
           <span
             className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded ${
@@ -1019,13 +1019,13 @@ export const OptionChart: React.FC<OptionChartProps> = ({
           </span>
           <span className="text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
             {timeframe === '5m'
-              ? '5m RB Close Trigger · SMA-30/31 Cloud'
-              : '1m Closed Candles · SMA-30/31 Cloud & 5m RB Close'}
+              ? '5m Execution (1st RB Close · SMA-30/31 Cloud)'
+              : '1m Observation Only · SMA-30/31 Cloud'}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {/* 5m Observation / 1m Entry Timeframe Filter */}
+          {/* 5m Execution / 1m Observation Timeframe Toggle */}
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md flex-1 sm:flex-initial">
             <button
               type="button"
@@ -1036,7 +1036,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              5m Filter
+              5m Execution
             </button>
             <button
               type="button"
@@ -1047,7 +1047,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              1m Entry
+              1m Observe
             </button>
           </div>
 
@@ -1092,7 +1092,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
 
       {!selectedStrikes ? (
         <div className="py-10 px-4 sm:px-6 text-center text-xs text-slate-600 dark:text-slate-400">
-          Advance past the 09:16+ First Red Bar candle to lock the below-₹40 CE &amp; PE contracts and detect their 1m/5m Red Bars.
+          Advance past the 1st 5-minute Red Bar (09:20+) to load preview ₹30–₹50 CE &amp; PE contracts (re-locked dynamically on 5m entry).
         </div>
       ) : (
         <div>
@@ -1140,7 +1140,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
               <span>09:15: Hatched / Ignored</span>
               <span aria-hidden="true">·</span>
               <span className="text-amber-700 dark:text-amber-300">
-                Amber Box: 5m Opt RB (Premium Must CLOSE Above High)
+                Amber Box: 1st 5m Opt RB Only (Post 09:15 Ignored)
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -1151,7 +1151,7 @@ export const OptionChart: React.FC<OptionChartProps> = ({
               </span>
             </div>
             <span className="font-mono tabular-nums text-slate-500">
-              <span className="sm:hidden">Swipe chart ↔ · </span>Closing price required
+              <span className="sm:hidden">Swipe chart ↔ · </span>5m Close Required · 1m: Observation
             </span>
           </div>
         </div>

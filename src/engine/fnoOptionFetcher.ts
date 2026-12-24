@@ -227,7 +227,7 @@ export function buildCandidateStrikesForTarget(
   remDays: number,
   ivPct: number,
   forwardBasis: number,
-  halfBandSteps: number = 4
+  halfBandSteps: number = 5
 ): number[] {
   const forward = spot + forwardBasis;
   const atm = Math.round(forward / 50) * 50;
@@ -238,7 +238,7 @@ export function buildCandidateStrikesForTarget(
     if (side === 'CE' && k < atm) continue;
     if (side === 'PE' && k > atm) continue;
     const px = approxBsPrice(forward, k, side, remDays, ivPct);
-    const diff = Math.abs(px - 35);
+    const diff = Math.abs(px - 40);
     if (diff < bestDiff) {
       bestDiff = diff;
       bestStrike = k;
@@ -269,16 +269,16 @@ export function pickBestBelow40WithProof(
   }
   if (list.length === 0) return null;
 
-  const pref = list.filter((c) => c.ltp >= 15 && c.ltp < 40).sort((a, b) => b.ltp - a.ltp);
-  const below40 = list.filter((c) => c.ltp > 0 && c.ltp < 40).sort((a, b) => b.ltp - a.ltp);
+  const pref = list.filter((c) => c.ltp > 30 && c.ltp < 50).sort((a, b) => b.ltp - a.ltp);
+  const below50 = list.filter((c) => c.ltp > 0 && c.ltp < 50).sort((a, b) => b.ltp - a.ltp);
   const chosen =
     pref.length > 0
       ? pref[0]
-      : below40.length > 0
-      ? below40[0]
+      : below50.length > 0
+      ? below50[0]
       : [...list].sort((a, b) => a.ltp - b.ltp)[0];
 
-  // Sort by strike ascending so proof shows exact adjacent ITM/OTM pair around ₹40
+  // Sort by strike ascending so proof shows exact adjacent ITM/OTM pair around ₹30–₹50
   const byStrike = [...list].sort((a, b) => a.strike - b.strike);
   const chosenIdx = byStrike.findIndex((c) => c.symbol === chosen.symbol);
   const startIdx = Math.max(0, chosenIdx - 1);
@@ -322,7 +322,7 @@ async function ensureBoundaryStrikesPresent(
     // Direction toward higher premium: CE -> lower strike (-50), PE -> higher strike (+50)
     const towardHigher = side === 'CE' ? -50 : 50;
     const neighborStrike =
-      picked.ltp < 40 ? picked.strike + towardHigher : picked.strike - towardHigher;
+      picked.ltp < 50 ? picked.strike + towardHigher : picked.strike - towardHigher;
     const neighborSym = `${prefix}${neighborStrike}${side}`;
     if (daySeries.has(neighborSym)) break;
     const byDate = await fetchGrowwOptionContractHistory(neighborSym, daysBack, ttlMs, 1);
@@ -347,8 +347,8 @@ export async function fetchRealOptionsForDayAndRedBar(
   realOptionSelection: RealOptionSelection | null;
 }> {
   const remDays = remainingTradingDaysBetween(dateStr, expiryDateStr, redBarTime);
-  const ceStrikes = buildCandidateStrikesForTarget(spotAtRedBar, 'CE', remDays, ivPct, forwardBasis, 4);
-  const peStrikes = buildCandidateStrikesForTarget(spotAtRedBar, 'PE', remDays, ivPct, forwardBasis, 4);
+  const ceStrikes = buildCandidateStrikesForTarget(spotAtRedBar, 'CE', remDays, ivPct, forwardBasis, 5);
+  const peStrikes = buildCandidateStrikesForTarget(spotAtRedBar, 'PE', remDays, ivPct, forwardBasis, 5);
   const symSet = new Set<string>([
     ...ceStrikes.map((k) => `${expiryPrefix}${k}CE`),
     ...peStrikes.map((k) => `${expiryPrefix}${k}PE`),
@@ -368,7 +368,7 @@ export async function fetchRealOptionsForDayAndRedBar(
     }
   }
 
-  // Verify the immediate ₹40 boundary neighbor is fetched on both sides
+  // Verify the immediate ₹30–₹50 boundary neighbor is fetched on both sides
   await Promise.all([
     ensureBoundaryStrikesPresent(daySeries, expiryPrefix, 'CE', dateStr, redBarTime, 8, ttlMs),
     ensureBoundaryStrikesPresent(daySeries, expiryPrefix, 'PE', dateStr, redBarTime, 8, ttlMs),
@@ -378,16 +378,8 @@ export async function fetchRealOptionsForDayAndRedBar(
   const bestPe = pickBestBelow40WithProof(daySeries, expiryPrefix, 'PE', redBarTime);
 
   const realOptionCandles: Record<string, Record<string, RealOptionOhlcTuple>> = {};
-  if (bestCe && daySeries.has(bestCe.symbol)) {
-    realOptionCandles[bestCe.symbol] = daySeries.get(bestCe.symbol)!;
-  }
-  if (bestPe && daySeries.has(bestPe.symbol)) {
-    realOptionCandles[bestPe.symbol] = daySeries.get(bestPe.symbol)!;
-  }
-  for (const ex of extraSymbols) {
-    if (ex && daySeries.has(ex)) {
-      realOptionCandles[ex] = daySeries.get(ex)!;
-    }
+  for (const [sym, map] of daySeries.entries()) {
+    realOptionCandles[sym] = map;
   }
 
   const realOptionSelection: RealOptionSelection | null =
@@ -444,10 +436,10 @@ export async function enrichRecentDaysWithRealFnoOptions<
     }
     if (day.expiryPrefix !== activePrefix || !rb) continue;
     const remDays = remainingTradingDaysBetween(day.dateStr, day.expiryDateStr, rb[0]);
-    for (const k of buildCandidateStrikesForTarget(rb[4], 'CE', remDays, day.vix, forwardBasis, 4)) {
+    for (const k of buildCandidateStrikesForTarget(rb[4], 'CE', remDays, day.vix, forwardBasis, 5)) {
       candidateSymbols.add(`${activePrefix}${k}CE`);
     }
-    for (const k of buildCandidateStrikesForTarget(rb[4], 'PE', remDays, day.vix, forwardBasis, 4)) {
+    for (const k of buildCandidateStrikesForTarget(rb[4], 'PE', remDays, day.vix, forwardBasis, 5)) {
       candidateSymbols.add(`${activePrefix}${k}PE`);
     }
   }
@@ -507,14 +499,16 @@ export async function enrichRecentDaysWithRealFnoOptions<
       continue;
     }
 
+    const allDayRealCandles: Record<string, Record<string, RealOptionOhlcTuple>> = {};
+    for (const [sym, map] of daySeries.entries()) {
+      allDayRealCandles[sym] = map;
+    }
+
     enriched.push({
       ...day,
       forwardBasis,
       optionPriceSource: 'NSE_FNO_ACTUAL' as const,
-      realOptionCandles: {
-        [bestCe.symbol]: daySeries.get(bestCe.symbol)!,
-        [bestPe.symbol]: daySeries.get(bestPe.symbol)!,
-      },
+      realOptionCandles: allDayRealCandles,
       realOptionSelection: {
         ceSymbol: bestCe.symbol,
         ceStrike: bestCe.strike,

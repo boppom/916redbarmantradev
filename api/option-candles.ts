@@ -86,14 +86,14 @@ function buildCandidates(spot: number, side: 'CE' | 'PE', remDays: number, ivPct
     const k = atm + off;
     if (side === 'CE' && k < atm) continue;
     if (side === 'PE' && k > atm) continue;
-    const diff = Math.abs(approxBsPrice(fwd, k, side, remDays, ivPct) - 35);
+    const diff = Math.abs(approxBsPrice(fwd, k, side, remDays, ivPct) - 40);
     if (diff < bestDiff) {
       bestDiff = diff;
       bestK = k;
     }
   }
   const out: number[] = [];
-  for (let s = -4; s <= 4; s++) out.push(bestK + s * 50);
+  for (let s = -5; s <= 5; s++) out.push(bestK + s * 50);
   return out;
 }
 
@@ -209,8 +209,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         list.push({ symbol: sym, strike, ltp: round2(bar[3]) });
       }
       if (!list.length) return null;
-      const pref = list.filter((c) => c.ltp >= 15 && c.ltp < 40).sort((a, b) => b.ltp - a.ltp);
-      const below = list.filter((c) => c.ltp > 0 && c.ltp < 40).sort((a, b) => b.ltp - a.ltp);
+      const pref = list.filter((c) => c.ltp > 30 && c.ltp < 50).sort((a, b) => b.ltp - a.ltp);
+      const below = list.filter((c) => c.ltp > 0 && c.ltp < 50).sort((a, b) => b.ltp - a.ltp);
       const chosen = pref.length ? pref[0] : below.length ? below[0] : [...list].sort((a, b) => a.ltp - b.ltp)[0];
       const byStrike = [...list].sort((a, b) => a.strike - b.strike);
       const cIdx = byStrike.findIndex((c) => c.symbol === chosen.symbol);
@@ -226,7 +226,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         const picked = pick(side);
         if (!picked) break;
         const towardHigher = side === 'CE' ? -50 : 50;
-        const neighborStrike = picked.ltp < 40 ? picked.strike + towardHigher : picked.strike - towardHigher;
+        const neighborStrike = picked.ltp < 50 ? picked.strike + towardHigher : picked.strike - towardHigher;
         const neighborSym = `${prefix}${neighborStrike}${side}`;
         if (daySeries.has(neighborSym)) break;
         const map = await fetchSymbolDay(neighborSym, dateStr, 1);
@@ -240,10 +240,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const bestCe = pick('CE');
     const bestPe = pick('PE');
     const realOptionCandles: Record<string, Record<string, RealOptionOhlcTuple>> = {};
-    if (bestCe && daySeries.has(bestCe.symbol)) realOptionCandles[bestCe.symbol] = daySeries.get(bestCe.symbol)!;
-    if (bestPe && daySeries.has(bestPe.symbol)) realOptionCandles[bestPe.symbol] = daySeries.get(bestPe.symbol)!;
-    for (const ex of extraSymbols) {
-      if (daySeries.has(ex)) realOptionCandles[ex] = daySeries.get(ex)!;
+    for (const [sym, map] of daySeries.entries()) {
+      realOptionCandles[sym] = map;
     }
 
     const realOptionSelection: RealOptionSelection | null =
