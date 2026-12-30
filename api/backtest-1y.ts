@@ -1,5 +1,5 @@
 import { runOneYearBacktest } from '../src/engine/backtestEngine.js';
-import { fetchOneYearHistoricalDatasets } from '../src/engine/historicalFetcher.js';
+import { fetchOneYearHistoricalDays } from '../src/engine/historicalFetcher.js';
 
 interface VercelReq {
   method?: string;
@@ -39,12 +39,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       enableLastLotTsl,
       maxTradesPerDay,
     };
-    const { days1m, days5m } = await fetchOneYearHistoricalDatasets();
-    const summary1m = runOneYearBacktest(days1m, btParams);
+    const days5m = await fetchOneYearHistoricalDays();
     const summary5m = runOneYearBacktest(days5m, btParams);
 
     res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
-    res.status(200).json({ ok: true, summary1m, summary5m, summary: summary1m });
+    res.status(200).json({ ok: true, summary5m, summary: summary5m });
   } catch (err) {
     res.status(502).json({
       ok: false,

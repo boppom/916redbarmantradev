@@ -69,11 +69,15 @@ interface LiveFeedResponse {
   indiaVix?: number | null;
   impliedIvPct?: number | null;
   optionChainSource?: OptionChainSourceType;
+  spotDataSource?: 'FYERS_LIVE' | 'YAHOO_FALLBACK';
   liveOptionChain?: LiveChainRow[] | null;
   nseExpiryPrefix?: string | null;
   nseExpiryDate?: string | null;
   nseLotSize?: number | null;
   fyersError?: string;
+  quoteTimestampMs?: number;
+  quoteAgeSec?: number;
+  isStale?: boolean;
   lastTickIst: string;
   lastClosedBarTime: string | null;
   warmupBars: RawBarTuple[];
@@ -510,7 +514,7 @@ export default function App() {
   const fetchLiveMarket = React.useCallback(async () => {
     setLiveLoading(true);
     try {
-      const res = await fetch('/api/live-nifty');
+      const res = await fetch('/api/live-nifty', { credentials: 'include' });
       const data = (await res.json()) as LiveFeedResponse;
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `Feed error HTTP ${res.status}`);
@@ -1129,8 +1133,26 @@ export default function App() {
       }
     };
 
+    const quoteAgeSec =
+      typeof liveFeed.quoteAgeSec === 'number'
+        ? liveFeed.quoteAgeSec
+        : liveFeed.quoteTimestampMs
+        ? Math.max(0, Math.round((Date.now() - liveFeed.quoteTimestampMs) / 1000))
+        : null;
+    const isFeedStale =
+      Boolean(liveError) ||
+      Boolean(liveFeed.isStale) ||
+      (marketState.status === 'LIVE' && quoteAgeSec !== null && quoteAgeSec > 45);
     const isLiveArmed =
-      fyersStatus.connected && fyersPrefs.autoOrderEnabled && marketState.status === 'LIVE';
+      fyersStatus.connected &&
+      fyersPrefs.autoOrderEnabled &&
+      marketState.status === 'LIVE' &&
+      !isFeedStale;
+    const shouldWarnStale =
+      fyersStatus.connected &&
+      fyersPrefs.autoOrderEnabled &&
+      marketState.status === 'LIVE' &&
+      isFeedStale;
 
     // 1) Check new Entry
     const ap = snapshot.activePosition;
@@ -1148,6 +1170,23 @@ export default function App() {
             limitPrice: ap.entryPrice,
             entryRefKey: entryKey,
           });
+        } else if (shouldWarnStale) {
+          const timeStr = new Date().toLocaleTimeString('en-IN', {
+            hour12: false,
+            timeZone: 'Asia/Kolkata',
+          });
+          setFyersOrderLog((prev) => [
+            {
+              id: entryKey,
+              timeStr,
+              action: 'SKIPPED',
+              symbol: ap.symbol,
+              qty: ap.lots * ap.lotSize,
+              status: 'SKIPPED',
+              message: `Blocked BUY — live price feed is stale (${quoteAgeSec ?? '?'}s old > 45s limit).`,
+            },
+            ...prev,
+          ]);
         }
       }
     }
@@ -1187,12 +1226,30 @@ export default function App() {
               ...prev,
             ]);
           }
+        } else if (shouldWarnStale) {
+          const timeStr = new Date().toLocaleTimeString('en-IN', {
+            hour12: false,
+            timeZone: 'Asia/Kolkata',
+          });
+          setFyersOrderLog((prev) => [
+            {
+              id: exitKey,
+              timeStr,
+              action: 'SKIPPED',
+              symbol: t.symbol,
+              qty: t.qty,
+              status: 'SKIPPED',
+              message: `Blocked SELL — live price feed is stale (${quoteAgeSec ?? '?'}s old > 45s limit).`,
+            },
+            ...prev,
+          ]);
         }
       }
     }
   }, [
     isUsingLiveBars,
     liveFeed,
+    liveError,
     snapshot.activePosition,
     snapshot.closedTrades,
     params.maxTradesPerDay,
@@ -1580,6 +1637,15 @@ export default function App() {
           onPrefsChange={setFyersPrefs}
           orderLog={fyersOrderLog}
           marketIsLive={marketState.status === 'LIVE'}
+          feedSource={liveFeed?.optionChainSource ?? liveFeed?.spotDataSource}
+          feedAgeSec={liveFeed?.quoteAgeSec ?? null}
+          feedIsStale={Boolean(
+            liveError ||
+              liveFeed?.isStale ||
+              (marketState.status === 'LIVE' &&
+                typeof liveFeed?.quoteAgeSec === 'number' &&
+                liveFeed.quoteAgeSec > 45)
+          )}
           authError={fyersAuthError}
           onClearAuthError={() => setFyersAuthError(null)}
           onRetryConnect={() => void handleFyersConnect()}
@@ -2530,7 +2596,7 @@ export default function App() {
                   );
                 })()}
 
-                {/* Dedicated Options Premium Candlestick Charts (CE & PE with 1m/5m + Red Bar) */}
+                {/* Dedicated Options Premium Candlestick Charts (CE & PE with 1m/5m · Red Bar on Spot only) */}
                 <OptionChart
                   selectedStrikes={snapshot.selectedStrikes}
                   ceCandles={snapshot.ceCandles}
@@ -2539,10 +2605,6 @@ export default function App() {
                   peFiveMinCandles={snapshot.peFiveMinCandles}
                   ceRunningBar={snapshot.ceRunningBar}
                   peRunningBar={snapshot.peRunningBar}
-                  ceRedBar1m={snapshot.ceRedBar1m}
-                  ceRedBar5m={snapshot.ceRedBar5m}
-                  peRedBar1m={snapshot.peRedBar1m}
-                  peRedBar5m={snapshot.peRedBar5m}
                   ceLiveLtp={snapshot.ceLiveLtp}
                   peLiveLtp={snapshot.peLiveLtp}
                   activePosition={snapshot.activePosition}

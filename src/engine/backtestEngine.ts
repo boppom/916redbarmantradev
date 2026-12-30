@@ -152,7 +152,9 @@ function bsOptionLtp(
   remDays: number,
   ivPct: number
 ): number {
-  const forward = spot + 25;
+  // Scale Nifty futures carry smoothly to 0 on expiry day instead of hardcoding +25 pts (which underprices 0-DTE PEs)
+  const carryBasis = Math.max(0, Math.min(25, remDays * 5));
+  const forward = spot + carryBasis;
   const T = Math.max(0.025, remDays) / 252.0;
   const sqrtT = Math.sqrt(T);
   const baseSigma = Math.max(0.06, Math.min(0.65, ivPct / 100));
@@ -265,11 +267,8 @@ function simulateSingleDay(
   let ceArmed = true;
 
   type OptBar = { timeStr: string; open: number; high: number; low: number; close: number };
-  type OptRed5m = { high: number; mid: number; low: number };
   const ceOptHistory: OptBar[] = [];
   const peOptHistory: OptBar[] = [];
-  let ceOptRed5m: OptRed5m | null = null;
-  let peOptRed5m: OptRed5m | null = null;
 
   interface OpenPos {
     side: 'CE' | 'PE';
@@ -345,11 +344,11 @@ function simulateSingleDay(
 
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
-    // Maintain rolling SMA-30 / SMA-31 cloud across every bar (including 09:15 and lock bar)
+    // Maintain rolling 30-min equivalent SMA cloud on 5m bars (6 / 7 bars = 30m / 35m), matching live scanner's 1m SMA 30/31
     closeWindow.push(bar.close);
-    if (closeWindow.length > 35) closeWindow.shift();
-    const w30 = closeWindow.slice(-30);
-    const w31 = closeWindow.slice(-31);
+    if (closeWindow.length > 10) closeWindow.shift();
+    const w30 = closeWindow.slice(-6);
+    const w31 = closeWindow.slice(-7);
     const sma30 = w30.reduce((sum, v) => sum + v, 0) / w30.length;
     const sma31 = w31.reduce((sum, v) => sum + v, 0) / w31.length;
     // Match SpotChart.tsx cloud color: Green (Bullish) = sma30 >= sma31, Red (Bearish) = sma30 < sma31
@@ -489,14 +488,6 @@ function simulateSingleDay(
     ceOptHistory.push(ceOptBar);
     peOptHistory.push(peOptBar);
 
-    const findOptRed5m = (hist: OptBar[]): OptRed5m | null => {
-      const hit = hist.find((x) => x.timeStr >= '09:20' && x.close < x.open);
-      return hit ? { high: hit.high, low: hit.low, mid: round2((hit.high + hit.low) / 2) } : null;
-    };
-
-    if (!ceOptRed5m) ceOptRed5m = findOptRed5m(ceOptHistory);
-    if (!peOptRed5m) peOptRed5m = findOptRed5m(peOptHistory);
-
     const ensureEntryStrikeInBand = (side: 'CE' | 'PE'): boolean => {
       const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
       const curStrike = side === 'CE' ? ceStrike : peStrike;
@@ -512,7 +503,6 @@ function simulateSingleDay(
           if (bars[k].timeStr < '09:15') continue;
           ceOptHistory.push(getOptBar('CE', bars[k]));
         }
-        ceOptRed5m = findOptRed5m(ceOptHistory);
       } else {
         peStrike = picked.strike;
         peSymbol = `${prefix}${picked.strike}PE`;
@@ -521,7 +511,6 @@ function simulateSingleDay(
           if (bars[k].timeStr < '09:15') continue;
           peOptHistory.push(getOptBar('PE', bars[k]));
         }
-        peOptRed5m = findOptRed5m(peOptHistory);
       }
       return true;
     };
@@ -530,18 +519,11 @@ function simulateSingleDay(
       const hist = side === 'CE' ? ceOptHistory : peOptHistory;
       return hist[hist.length - 1] ?? getOptBar(side, bar);
     };
-
-    const isOptClosedConfirmed = (side: 'CE' | 'PE', mode: 'ENTRY' | 'SWEEP'): boolean => {
-      const optBar = getCurOptBarForSide(side);
-      const optRed = side === 'CE' ? ceOptRed5m : peOptRed5m;
-      if (!(optBar.close > optBar.open)) return false;
-      if (!optRed) return true;
-      return mode === 'ENTRY' ? optBar.close > optRed.high : optBar.close > optRed.mid;
-    };
+    void getCurOptBarForSide;
 
     if (brokeLowPrev && !sweepFired && bar.close > redMid) {
       const ceInBand = smaBullish ? ensureEntryStrikeInBand('CE') : false;
-      if (!smaBullish || (ceInBand && isOptClosedConfirmed('CE', 'SWEEP'))) {
+      if (!smaBullish || ceInBand) {
         sweepFired = true;
         if (activePos && activePos.side === 'PE') {
           const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
@@ -563,7 +545,7 @@ function simulateSingleDay(
 
     if (brokeHighPrev && !sweepFired && bar.close < redMid) {
       const peInBand = smaBearish ? ensureEntryStrikeInBand('PE') : false;
-      if (!smaBearish || (peInBand && isOptClosedConfirmed('PE', 'SWEEP'))) {
+      if (!smaBearish || peInBand) {
         sweepFired = true;
         if (activePos && activePos.side === 'CE') {
           const remDays = getRemainingTradingDaysForBar(day.weekday, bar.timeStr);
@@ -588,7 +570,7 @@ function simulateSingleDay(
 
     if (!activePos && !closedThisBar && canOpenNewTrade() && bar.timeStr < '14:30') {
       if (peArmed && smaBearish && bar.close < redLow) {
-        if (ensureEntryStrikeInBand('PE') && isOptClosedConfirmed('PE', 'ENTRY')) {
+        if (ensureEntryStrikeInBand('PE')) {
           const opened = openLeg('PE', bar, params.lots);
           if (opened) {
             peArmed = false;
@@ -596,7 +578,7 @@ function simulateSingleDay(
           }
         }
       } else if (ceArmed && smaBullish && bar.close > redHigh) {
-        if (ensureEntryStrikeInBand('CE') && isOptClosedConfirmed('CE', 'ENTRY')) {
+        if (ensureEntryStrikeInBand('CE')) {
           const opened = openLeg('CE', bar, params.lots);
           if (opened) {
             ceArmed = false;

@@ -135,6 +135,9 @@ interface FyersSyncPanelProps {
   onPrefsChange: (prefs: FyersOrderPreferences) => void;
   orderLog: FyersOrderLogItem[];
   marketIsLive: boolean;
+  feedSource?: string;
+  feedAgeSec?: number | null;
+  feedIsStale?: boolean;
   authError: string | null;
   onClearAuthError: () => void;
   onRetryConnect: () => void;
@@ -152,6 +155,9 @@ export const FyersSyncPanel: React.FC<FyersSyncPanelProps> = ({
   onPrefsChange,
   orderLog,
   marketIsLive,
+  feedSource,
+  feedAgeSec,
+  feedIsStale,
   authError,
   onClearAuthError,
   onRetryConnect,
@@ -338,6 +344,23 @@ export const FyersSyncPanel: React.FC<FyersSyncPanelProps> = ({
                 }
               >
                 {status.staticIpProxyConfigured ? 'Active' : 'Direct IP'}
+              </strong>
+            </span>
+            <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+            <span>
+              Feed:{' '}
+              <strong
+                className={
+                  feedIsStale
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : feedSource === 'FYERS_LIVE'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-300'
+                }
+              >
+                {feedIsStale
+                  ? `STALE${typeof feedAgeSec === 'number' ? ` (${feedAgeSec}s)` : ''} · Blocked`
+                  : `${feedSource || 'Waiting'}${typeof feedAgeSec === 'number' ? ` · ${feedAgeSec}s ago` : ''}`}
               </strong>
             </span>
           </div>

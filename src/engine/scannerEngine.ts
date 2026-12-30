@@ -263,10 +263,6 @@ export interface SimulationSnapshot {
   peFiveMinCandles: OptionCandle[];
   ceRunningBar: OptionCandle | null;
   peRunningBar: OptionCandle | null;
-  ceRedBar1m: RedBarReference | null;
-  ceRedBar5m: RedBarReference | null;
-  peRedBar1m: RedBarReference | null;
-  peRedBar5m: RedBarReference | null;
   momentum: MomentumSnapshot;
 }
 
@@ -881,26 +877,6 @@ function buildOptionFiveMinCandles(optCandles: OptionCandle[]): OptionCandle[] {
   return result;
 }
 
-function findOptionRedBar(
-  optCandles: OptionCandle[],
-  timeframe: '1-MIN' | '5-MIN'
-): RedBarReference | null {
-  const minTime = timeframe === '1-MIN' ? '09:16' : '09:20';
-  const match = optCandles.find(
-    (b) => b.timeStr >= minTime && b.isClosed !== false && b.close < b.open
-  );
-  if (!match) return null;
-  return {
-    timeframe,
-    barTime: match.timeStr,
-    open: match.open,
-    high: match.high,
-    low: match.low,
-    close: match.close,
-    mid: round2((match.high + match.low) / 2),
-  };
-}
-
 export function runSimulationUpToStep(
   stepIndex: number,
   params: StrategyParams,
@@ -942,8 +918,6 @@ export function runSimulationUpToStep(
   let ceArmed = true;
   let peCloudBlockLogged = false;
   let ceCloudBlockLogged = false;
-  let peOptCloseWaitLogged = false;
-  let ceOptCloseWaitLogged = false;
   let pePriceBlockLogged = false;
   let cePriceBlockLogged = false;
   const MIN_OPTION_ENTRY_PRICE = 30;
@@ -952,8 +926,6 @@ export function runSimulationUpToStep(
     px > MIN_OPTION_ENTRY_PRICE && px < MAX_OPTION_ENTRY_PRICE;
   const ceOptHistory: OptionCandle[] = [];
   const peOptHistory: OptionCandle[] = [];
-  let ceOptRedBar5m: RedBarReference | null = null;
-  let peOptRedBar5m: RedBarReference | null = null;
 
   let activePos: ActivePosition | null = null;
   const closedTrades: ClosedTrade[] = [];
@@ -1134,47 +1106,6 @@ export function runSimulationUpToStep(
     return `${String(hh).padStart(2, '0')}:${String(Math.floor(mm / 5) * 5).padStart(2, '0')}`;
   };
 
-  const getOptionCloseConfirmation = (
-    sym: string,
-    side: 'CE' | 'PE',
-    bar: Candle,
-    mode: 'ENTRY' | 'SWEEP'
-  ): { confirmed: boolean; reason: string; optClose: number; refLevel: number | null } => {
-    const hist = side === 'CE' ? ceOptHistory : peOptHistory;
-    const opt5mList = buildOptionFiveMinCandles(hist);
-    const bucketKey = toFiveMinBucketKey(bar.timeStr);
-    const optBar =
-      opt5mList.find((b) => b.timeStr === bucketKey && b.isClosed !== false) ??
-      [...opt5mList].reverse().find((b) => b.isClosed !== false) ??
-      getClosedOptCandle(sym, bar);
-    const optRed5m = side === 'CE' ? ceOptRedBar5m : peOptRedBar5m;
-    const isGreen = optBar.close > optBar.open;
-    if (!optRed5m) {
-      return {
-        confirmed: isGreen,
-        reason: isGreen
-          ? `5m Opt closed green (₹${optBar.close.toFixed(2)} > O ₹${optBar.open.toFixed(2)})`
-          : `5m Opt closed red (₹${optBar.close.toFixed(2)} ≤ O ₹${optBar.open.toFixed(2)})`,
-        optClose: optBar.close,
-        refLevel: null,
-      };
-    }
-    const refLevel = mode === 'ENTRY' ? optRed5m.high : optRed5m.mid;
-    const refLabel = mode === 'ENTRY' ? '5m Opt RB High' : '5m Opt RB Mid';
-    const aboveRef = optBar.close > refLevel;
-    const confirmed = isGreen && aboveRef;
-    return {
-      confirmed,
-      reason: confirmed
-        ? `5m Opt Close ₹${optBar.close.toFixed(2)} > ${refLabel} ₹${refLevel.toFixed(2)}`
-        : !aboveRef
-        ? `5m Opt Close ₹${optBar.close.toFixed(2)} ≤ ${refLabel} ₹${refLevel.toFixed(2)}`
-        : `5m Opt closed red (₹${optBar.close.toFixed(2)} ≤ O ₹${optBar.open.toFixed(2)})`,
-      optClose: optBar.close,
-      refLevel,
-    };
-  };
-
   const logTrade = (
     pos: ActivePosition,
     exitTime: string,
@@ -1338,12 +1269,6 @@ export function runSimulationUpToStep(
       }
       ceOptHistory.push({ timeStr: bar.timeStr, ...getClosedOptCandle(selectedStrikes.ceSymbol, bar), isClosed: true });
       peOptHistory.push({ timeStr: bar.timeStr, ...getClosedOptCandle(selectedStrikes.peSymbol, bar), isClosed: true });
-      if (!ceOptRedBar5m) {
-        ceOptRedBar5m = findOptionRedBar(buildOptionFiveMinCandles(ceOptHistory), '5-MIN');
-      }
-      if (!peOptRedBar5m) {
-        peOptRedBar5m = findOptionRedBar(buildOptionFiveMinCandles(peOptHistory), '5-MIN');
-      }
     }
 
     // Determine whether this bar completes a full 5-minute candle (mm % 5 === 4 with 5 constituent 1m bars)
@@ -1514,7 +1439,7 @@ export function runSimulationUpToStep(
               peCandidates,
             };
 
-        // Backfill option history up through bar i so 1st 5m Opt Red Bar is locked cleanly
+        // Backfill option history up through bar i so 5m option close checks stay accurate
         ceOptHistory.length = 0;
         peOptHistory.length = 0;
         for (let k = 0; k <= i; k++) {
@@ -1531,8 +1456,6 @@ export function runSimulationUpToStep(
             isClosed: true,
           });
         }
-        ceOptRedBar5m = findOptionRedBar(buildOptionFiveMinCandles(ceOptHistory), '5-MIN');
-        peOptRedBar5m = findOptionRedBar(buildOptionFiveMinCandles(peOptHistory), '5-MIN');
 
         const hasRealPair =
           Boolean(realOptionCandles?.[selectedStrikes.ceSymbol]) &&
@@ -1853,7 +1776,7 @@ export function runSimulationUpToStep(
 
       const switched = chosen.symbol !== currentSym;
       if (switched) {
-        // Rebuild option history and 5m Option Red Bar cleanly up to bar i (zero lookahead)
+        // Rebuild option history cleanly up to bar i (zero lookahead)
         const targetHist = side === 'CE' ? ceOptHistory : peOptHistory;
         targetHist.length = 0;
         for (let k = 0; k <= i; k++) {
@@ -1869,9 +1792,7 @@ export function runSimulationUpToStep(
             isClosed: true,
           });
         }
-        const nextOptRb = findOptionRedBar(buildOptionFiveMinCandles(targetHist), '5-MIN');
         if (side === 'CE') {
-          ceOptRedBar5m = nextOptRb;
           selectedStrikes = {
             ...selectedStrikes!,
             ceSymbol: chosen.symbol,
@@ -1880,9 +1801,7 @@ export function runSimulationUpToStep(
             lockedAtTime: bar.timeStr,
             ceCandidates: candidates,
           };
-          ceOptCloseWaitLogged = false;
         } else {
-          peOptRedBar5m = nextOptRb;
           selectedStrikes = {
             ...selectedStrikes!,
             peSymbol: chosen.symbol,
@@ -1891,7 +1810,6 @@ export function runSimulationUpToStep(
             lockedAtTime: bar.timeStr,
             peCandidates: candidates,
           };
-          peOptCloseWaitLogged = false;
         }
 
         const isReal = Boolean(getRealOptTuple(chosen.symbol, bar.timeStr));
@@ -1920,16 +1838,10 @@ export function runSimulationUpToStep(
     const smaBullish = bar.sma30 >= bar.sma31;
     const smaBearish = bar.sma30 < bar.sma31;
 
-    // Rule 5: Liquidity Sweep & Reversal Flip Detection against 5m Red Bar Mid (+ entry-time ₹30–₹50 strike pick)
+    // Rule 5: Liquidity Sweep & Reversal Flip Detection against Spot 5m Red Bar Mid (+ entry-time ₹30–₹50 strike pick)
     const ceSweepReady = brokeLowPreviously && !sweepAlertFired && bar.close > redBar5m.mid;
     const ceSweepPick = ceSweepReady && smaBullish ? resolveAndLockEntryStrike('CE') : null;
-    const ceSweepOptConfirm = getOptionCloseConfirmation(
-      ceSweepPick ? ceSweepPick.symbol : selectedStrikes.ceSymbol,
-      'CE',
-      bar,
-      'SWEEP'
-    );
-    if (ceSweepReady && (!smaBullish || (ceSweepPick?.inBand && ceSweepOptConfirm.confirmed))) {
+    if (ceSweepReady && (!smaBullish || ceSweepPick?.inBand)) {
       sweepAlertFired = true;
       if (activePos && activePos.side === 'PE') {
         const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
@@ -1967,13 +1879,12 @@ export function runSimulationUpToStep(
           const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
           ceArmed = false;
           ceCloudBlockLogged = false;
-          ceOptCloseWaitLogged = false;
           cePriceBlockLogged = false;
           activePos = openPosition(
             'CE',
             ceSweepPick.symbol,
             bar,
-            `Closed Spot (${bar.close.toFixed(2)} > 5m Mid ${redBar5m.mid.toFixed(2)}), ${ceSweepOptConfirm.reason}, Opt ₹${ceSweepPick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Green · ${get1mConfirmText('CE', bar.close)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+            `Closed Spot (${bar.close.toFixed(2)} > 5m Mid ${redBar5m.mid.toFixed(2)}), Entry Opt ₹${ceSweepPick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Green · ${get1mConfirmText('CE', bar.close)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
             'LIQUIDITY SWEEP REVERSAL ALERT (CE FLIP)',
             'SWEEP',
             flipLots
@@ -1985,13 +1896,7 @@ export function runSimulationUpToStep(
 
     const peSweepReady = brokeHighPreviously && !sweepAlertFired && bar.close < redBar5m.mid;
     const peSweepPick = peSweepReady && smaBearish ? resolveAndLockEntryStrike('PE') : null;
-    const peSweepOptConfirm = getOptionCloseConfirmation(
-      peSweepPick ? peSweepPick.symbol : selectedStrikes.peSymbol,
-      'PE',
-      bar,
-      'SWEEP'
-    );
-    if (peSweepReady && (!smaBearish || (peSweepPick?.inBand && peSweepOptConfirm.confirmed))) {
+    if (peSweepReady && (!smaBearish || peSweepPick?.inBand)) {
       sweepAlertFired = true;
       if (activePos && activePos.side === 'CE') {
         const exitLtp = getOptLtp(activePos.symbol, bar.close, bar.timeStr, false, false);
@@ -2029,13 +1934,12 @@ export function runSimulationUpToStep(
           const flipLots = params.enable2xFlip ? params.lots * 2 : params.lots;
           peArmed = false;
           peCloudBlockLogged = false;
-          peOptCloseWaitLogged = false;
           pePriceBlockLogged = false;
           activePos = openPosition(
             'PE',
             peSweepPick.symbol,
             bar,
-            `Closed Spot (${bar.close.toFixed(2)} < 5m Mid ${redBar5m.mid.toFixed(2)}), ${peSweepOptConfirm.reason}, Opt ₹${peSweepPick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Red · ${get1mConfirmText('PE', bar.close)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
+            `Closed Spot (${bar.close.toFixed(2)} < 5m Mid ${redBar5m.mid.toFixed(2)}), Entry Opt ₹${peSweepPick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Red · ${get1mConfirmText('PE', bar.close)} (${params.enable2xFlip ? '2x Flip Active' : 'Standard Size'})`,
             'LIQUIDITY SWEEP REVERSAL ALERT (PE FLIP)',
             'SWEEP',
             flipLots
@@ -2049,7 +1953,6 @@ export function runSimulationUpToStep(
     if (bar.close >= redBar5m.low) {
       peArmed = true;
       peCloudBlockLogged = false;
-      peOptCloseWaitLogged = false;
       pePriceBlockLogged = false;
     } else if (smaBearish) {
       peCloudBlockLogged = false;
@@ -2057,13 +1960,12 @@ export function runSimulationUpToStep(
     if (bar.close <= redBar5m.high) {
       ceArmed = true;
       ceCloudBlockLogged = false;
-      ceOptCloseWaitLogged = false;
       cePriceBlockLogged = false;
     } else if (smaBullish) {
       ceCloudBlockLogged = false;
     }
 
-    // Rule 4: Standard Closed-Candle Entry Signals (Spot >/< 5m RB + SMA 30/31 aligned -> Lock fresh ₹30–₹50 strike -> Option close confirmed -> Buy)
+    // Rule 4: Standard Closed-Candle Entry Signals (Strictly Spot 5m RB + SMA 30/31 aligned -> Lock fresh ₹30–₹50 strike -> Buy)
     if (!activePos && !closedThisBar && canOpenNewTrade()) {
       if (peArmed && bar.close < redBar5m.low) {
         if (!smaBearish) {
@@ -2093,33 +1995,16 @@ export function runSimulationUpToStep(
             }
           } else {
             pePriceBlockLogged = false;
-            const peOptConfirm = getOptionCloseConfirmation(pePick.symbol, 'PE', bar, 'ENTRY');
-            if (!peOptConfirm.confirmed) {
-              if (!peOptCloseWaitLogged) {
-                peOptCloseWaitLogged = true;
-                alerts.unshift({
-                  id: `${bar.timeStr}-PE-OPT-CLOSE-WAIT`,
-                  timeStr: bar.timeStr,
-                  category: 'INFO',
-                  title: 'PE Waiting: Option Close Below Trigger',
-                  detail: `${peOptConfirm.reason}. Candle closing strictly above option price level is required before PE entry.`,
-                  symbol: pePick.symbol,
-                });
-              }
-            } else {
-              peArmed = false;
-              peCloudBlockLogged = false;
-              peOptCloseWaitLogged = false;
-              pePriceBlockLogged = false;
-              activePos = openPosition(
-                'PE',
-                pePick.symbol,
-                bar,
-                `Closed Spot (${bar.close.toFixed(2)} < 5m RB Low ${redBar5m.low.toFixed(2)}), ${peOptConfirm.reason}, Opt ₹${pePick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Red · ${get1mConfirmText('PE', bar.close)}`,
-                'PE BUY SIGNAL',
-                'SIGNAL'
-              );
-            }
+            peArmed = false;
+            peCloudBlockLogged = false;
+            activePos = openPosition(
+              'PE',
+              pePick.symbol,
+              bar,
+              `Closed Spot (${bar.close.toFixed(2)} < 5m RB Low ${redBar5m.low.toFixed(2)}), Entry Opt ₹${pePick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Red · ${get1mConfirmText('PE', bar.close)}`,
+              'PE BUY SIGNAL',
+              'SIGNAL'
+            );
           }
         }
       } else if (ceArmed && bar.close > redBar5m.high) {
@@ -2150,33 +2035,16 @@ export function runSimulationUpToStep(
             }
           } else {
             cePriceBlockLogged = false;
-            const ceOptConfirm = getOptionCloseConfirmation(cePick.symbol, 'CE', bar, 'ENTRY');
-            if (!ceOptConfirm.confirmed) {
-              if (!ceOptCloseWaitLogged) {
-                ceOptCloseWaitLogged = true;
-                alerts.unshift({
-                  id: `${bar.timeStr}-CE-OPT-CLOSE-WAIT`,
-                  timeStr: bar.timeStr,
-                  category: 'INFO',
-                  title: 'CE Waiting: Option Close Below Trigger',
-                  detail: `${ceOptConfirm.reason}. Candle closing strictly above option price level is required before CE entry.`,
-                  symbol: cePick.symbol,
-                });
-              }
-            } else {
-              ceArmed = false;
-              ceCloudBlockLogged = false;
-              ceOptCloseWaitLogged = false;
-              cePriceBlockLogged = false;
-              activePos = openPosition(
-                'CE',
-                cePick.symbol,
-                bar,
-                `Closed Spot (${bar.close.toFixed(2)} > 5m RB High ${redBar5m.high.toFixed(2)}), ${ceOptConfirm.reason}, Opt ₹${cePick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Green · ${get1mConfirmText('CE', bar.close)}`,
-                'CE BUY SIGNAL',
-                'SIGNAL'
-              );
-            }
+            ceArmed = false;
+            ceCloudBlockLogged = false;
+            activePos = openPosition(
+              'CE',
+              cePick.symbol,
+              bar,
+              `Closed Spot (${bar.close.toFixed(2)} > 5m RB High ${redBar5m.high.toFixed(2)}), Entry Opt ₹${cePick.ltp.toFixed(2)} (₹30–₹50) & SMA 30/31 Green · ${get1mConfirmText('CE', bar.close)}`,
+              'CE BUY SIGNAL',
+              'SIGNAL'
+            );
           }
         }
       }
@@ -2311,10 +2179,6 @@ export function runSimulationUpToStep(
   );
   const ceFiveMinCandles = buildOptionFiveMinCandles(ceCandles);
   const peFiveMinCandles = buildOptionFiveMinCandles(peCandles);
-  const ceRedBar1m = findOptionRedBar(ceCandles, '1-MIN');
-  const ceRedBar5m = findOptionRedBar(ceFiveMinCandles, '5-MIN');
-  const peRedBar1m = findOptionRedBar(peCandles, '1-MIN');
-  const peRedBar5m = findOptionRedBar(peFiveMinCandles, '5-MIN');
 
   const buildRunningOptBar = (strike: number, side: 'CE' | 'PE'): OptionCandle | null => {
     const rb = liveChainOverride?.runningBar;
@@ -2457,10 +2321,6 @@ export function runSimulationUpToStep(
     peFiveMinCandles,
     ceRunningBar,
     peRunningBar,
-    ceRedBar1m,
-    ceRedBar5m,
-    peRedBar1m,
-    peRedBar5m,
   };
 }
 

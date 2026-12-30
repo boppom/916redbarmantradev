@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import { Backtest1YearSummary } from '../engine/backtestEngine';
 import { StrategyParams } from '../engine/scannerEngine';
-import { LastFiveDaysPanel } from './LastFiveDaysPanel';
 
 interface BacktestPanelProps {
   params: StrategyParams;
@@ -21,10 +20,8 @@ function plainExitLabel(reason: string): string {
 }
 
 export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) => {
-  const [viewMode, setViewMode] = useState<'5d' | '1y'>('5d');
-  const [summary1m, setSummary1m] = useState<Backtest1YearSummary | null>(null);
   const [summary5m, setSummary5m] = useState<Backtest1YearSummary | null>(null);
-  const [timeframe, setTimeframe] = useState<'1m' | '5m'>('1m');
+  const timeframe: '5m' = '5m';
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [filterSide, setFilterSide] = useState<'ALL' | 'CE' | 'PE' | 'TSL' | 'SWEEP'>('ALL');
@@ -68,10 +65,9 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
           `Server returned non-JSON response (HTTP ${res.status}): ${rawText.slice(0, 120)}`
         );
       }
-      if (!res.ok || !json.ok || (!json.summary1m && !json.summary)) {
+      if (!res.ok || !json.ok || (!json.summary5m && !json.summary)) {
         throw new Error(json.error || `Backtest HTTP ${res.status}`);
       }
-      setSummary1m(json.summary1m ?? json.summary ?? null);
       setSummary5m(json.summary5m ?? json.summary ?? null);
       setMonthFilter('ALL');
     } catch (err) {
@@ -82,12 +78,10 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
   }, [params.lots, params.lotSize, params.maxRiskPts, params.enable2xFlip, useLastLotTsl, maxTrades]);
 
   useEffect(() => {
-    if (viewMode === '1y') {
-      void loadBacktest();
-    }
-  }, [viewMode, loadBacktest]);
+    void loadBacktest();
+  }, [loadBacktest]);
 
-  const activeSummary = timeframe === '1m' ? summary1m ?? summary5m : summary5m ?? summary1m;
+  const activeSummary = summary5m;
 
   const filteredTrades = useMemo(() => {
     if (!activeSummary) return [];
@@ -183,56 +177,12 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
     return { w, h, padL, padR, padT, padB, minV, maxV, zeroY: yFor(0), tslPath, fixedPath };
   }, [activeSummary]);
 
-  const viewSwitcher = (
-    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-2.5 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-3">
-      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
-        <button
-          type="button"
-          onClick={() => setViewMode('5d')}
-          className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 text-xs font-semibold rounded transition-colors ${
-            viewMode === '5d'
-              ? 'bg-amber-500 text-slate-950 shadow-sm'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-          }`}
-        >
-          Last 1 Year (Charts + SL/Target)
-        </button>
-        <button
-          type="button"
-          onClick={() => setViewMode('1y')}
-          className={`flex-1 sm:flex-initial min-h-[40px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 text-xs font-semibold rounded transition-colors ${
-            viewMode === '1y'
-              ? 'bg-amber-500 text-slate-950 shadow-sm'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-          }`}
-        >
-          1-Year Statistical Report
-        </button>
-      </div>
-      <span className="text-xs text-slate-500 dark:text-slate-400">
-        {viewMode === '5d'
-          ? 'Full 1-year 1-min Spot + CE/PE Strike charts with monthly breakdown, SL/T1/T2 & entry momentum.'
-          : '250-day aggregate equity curve, monthly breakdown, and full trade log.'}
-      </span>
-    </div>
-  );
-
-  if (viewMode === '5d') {
-    return (
-      <div className="space-y-4 sm:space-y-5">
-        {viewSwitcher}
-        <LastFiveDaysPanel params={params} isDark={isDark} />
-      </div>
-    );
-  }
-
   if (loading && !activeSummary) {
     return (
       <div className="space-y-4 sm:space-y-5">
-        {viewSwitcher}
         <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-10 text-center space-y-2">
           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Loading Full 1-Year 1-Minute &amp; 5-Minute Market History...
+            Loading Full 1-Year 5-Minute Market History...
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-400">
             Testing {params.lots} lots ({params.lotSize} qty/lot), max ₹{params.maxRiskPts} loss per point, and up to {maxTrades === 0 ? 'unlimited' : maxTrades} trades per day.
@@ -245,7 +195,6 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
   if (error) {
     return (
       <div className="space-y-4 sm:space-y-5">
-        {viewSwitcher}
         <div className="bg-white dark:bg-[#111827] border border-rose-300 dark:border-rose-800/70 rounded-lg p-6 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-sm font-semibold text-rose-700 dark:text-rose-400">Could Not Load 1-Year History</p>
@@ -264,7 +213,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
     );
   }
 
-  if (!activeSummary) return viewSwitcher;
+  if (!activeSummary) return null;
 
   const avgDailyInr =
     activeSummary.totalTradingDays > 0
@@ -278,8 +227,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {viewSwitcher}
-      {/* Simple Header + 1-Min / 5-Min 1-Year Switcher */}
+      {/* Single Unified 5-Min Month-Wise 1-Year Backtest Report */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg p-3.5 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
           <div className="space-y-1">
@@ -315,61 +263,27 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
           </div>
         </div>
 
-        {/* Switch strictly between Full 1-Year 1-Min and Full 1-Year 5-Min */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800/80">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 rounded-md w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setTimeframe('1m');
-                setMonthFilter('ALL');
-              }}
-              className={`flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium rounded transition-colors ${
-                timeframe === '1m'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              1-Min ({summary1m?.totalTradingDays ?? activeSummary.totalTradingDays}d · 1 Yr)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTimeframe('5m');
-                setMonthFilter('ALL');
-              }}
-              className={`flex-1 sm:flex-initial min-h-[42px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium rounded transition-colors ${
-                timeframe === '5m'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100 dark:shadow-none'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              5-Min ({summary5m?.totalTradingDays ?? activeSummary.totalTradingDays}d · 1 Yr)
-            </button>
-          </div>
-
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            {timeframe === '1m'
-              ? 'Real 1-minute market candles for all 12 months (matches your live 9:16 scanner).'
-              : 'Real 5-minute market candles for all 12 months (fewer fake breakouts).'}
+        {/* Strictly 5-Minute Backtest Note */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-amber-700 dark:text-amber-300">
+            5-Min Candles Only · {activeSummary.totalTradingDays} Trading Days (1-Min ignored)
+          </span>
+          <span className="text-slate-500 dark:text-slate-400">
+            Expired option history uses Black-Scholes estimate (real ticks require broker archive).
           </span>
         </div>
 
-        {/* Plain-English Guide Box for Any 9th Grader */}
+        {/* Plain-English Guide Box */}
         <div className="rounded-md bg-slate-50 dark:bg-[#0b0f17] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
           <p className="font-semibold text-slate-900 dark:text-slate-100">
-            How to read this report in simple words:
+            How to read this 5-min month-wise report:
           </p>
           <p>
-            1. <strong>1-Min vs 5-Min Comparison (Full 1 Year):</strong> On real <strong>1-Minute</strong> candles ({summary1m?.totalTradingDays ?? 0} days), net result is{' '}
-            <strong className={summary1m && summary1m.netPnlInr >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
-              {summary1m && summary1m.netPnlInr >= 0 ? '+' : ''}₹{Math.round(summary1m?.netPnlInr ?? 0).toLocaleString('en-IN')}
+            1. <strong>5-Min Execution Only ({activeSummary.totalTradingDays} days):</strong> Net result is{' '}
+            <strong className={activeSummary.netPnlInr >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+              {activeSummary.netPnlInr >= 0 ? '+' : ''}₹{Math.round(activeSummary.netPnlInr).toLocaleString('en-IN')}
             </strong>{' '}
-            ({Math.round(summary1m?.winRatePct ?? 0)}% wins). On smoother <strong>5-Minute</strong> candles ({summary5m?.totalTradingDays ?? 0} days), net result is{' '}
-            <strong className={summary5m && summary5m.netPnlInr >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
-              {summary5m && summary5m.netPnlInr >= 0 ? '+' : ''}₹{Math.round(summary5m?.netPnlInr ?? 0).toLocaleString('en-IN')}
-            </strong>{' '}
-            ({Math.round(summary5m?.winRatePct ?? 0)}% wins).
+            ({activeSummary.winRatePct.toFixed(1)}% wins · {activeSummary.totalTrades} trade legs).
           </p>
           <p>
             2. <strong>How the math works on your capital (~₹{estCap.toLocaleString('en-IN')}):</strong> Every losing trade cuts losses early (avg{' '}
@@ -534,7 +448,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({ params, isDark }) 
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-lg overflow-hidden">
         <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-display">
-            Month-by-Month 1-Year Scorecard ({timeframe.toUpperCase()})
+            Month-by-Month 5-Min Scorecard (1 Year)
           </h3>
           <span className="text-xs text-slate-500 dark:text-slate-400">
             Tap any month to filter trades below

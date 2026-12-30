@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { runOneYearBacktest } from './src/engine/backtestEngine';
 import {
-  fetchOneYearHistoricalDatasets,
+  fetchOneYearHistoricalDays,
   fetchRecentTradingDaysPage,
 } from './src/engine/historicalFetcher';
 import {
@@ -62,11 +62,15 @@ export interface LiveNiftyPayload {
   indiaVix: number | null;
   impliedIvPct: number | null;
   optionChainSource: 'FYERS_LIVE' | 'NSE_LIVE' | 'ESTIMATED_BS';
+  spotDataSource?: 'FYERS_LIVE' | 'YAHOO_FALLBACK';
   liveOptionChain: LiveOptionRow[] | null;
   nseExpiryPrefix?: string | null;
   nseExpiryDate?: string | null;
   nseLotSize?: number | null;
   fyersError?: string;
+  quoteTimestampMs: number;
+  quoteAgeSec: number;
+  isStale: boolean;
   lastTickIst: string;
   lastClosedBarTime: string | null;
   warmupBars: RawBarTuple[];
@@ -262,34 +266,35 @@ async function fetchYahooIndiaVix(): Promise<number | null> {
   }
 }
 
-async function fetchFyersOptionChain(): Promise<{
+async function fetchFyersOptionChain(overrideToken?: string): Promise<{
   rows: LiveOptionRow[] | null;
   vix: number | null;
+  spotPrice: number | null;
   error?: string;
 }> {
-  const clientId = process.env.FYERS_CLIENT_ID?.trim() ?? '';
-  const accessToken = process.env.FYERS_ACCESS_TOKEN?.trim() ?? '';
+  const clientId = getFyersClientId();
+  const accessToken = overrideToken?.trim() || (process.env.FYERS_ACCESS_TOKEN?.trim() ?? '');
   if (
     !clientId ||
     !accessToken ||
     clientId.includes('PASTE_YOUR') ||
     accessToken.includes('PASTE_YOUR')
   ) {
-    return { rows: null, vix: null };
+    return { rows: null, vix: null, spotPrice: null };
   }
 
   try {
-    const resp = await fetch(
+    const resp = await fyersFetch(
       'https://api-t1.fyers.in/data/options-chain-v3?symbol=NSE:NIFTY50-INDEX&strikecount=12',
       {
         headers: {
           Authorization: `${clientId}:${accessToken}`,
           Accept: 'application/json',
         },
-        signal: AbortSignal.timeout(5000),
+        timeoutMs: 6000,
       }
     );
-    const json = (await resp.json()) as {
+    const json = resp.json() as {
       s?: string;
       message?: string;
       data?: {
@@ -309,14 +314,24 @@ async function fetchFyersOptionChain(): Promise<{
       return {
         rows: null,
         vix: null,
+        spotPrice: null,
         error: json.message || `Fyers optionchain HTTP ${resp.status}`,
       };
     }
 
+    let spotPrice: number | null = null;
     const byStrike = new Map<number, Partial<LiveOptionRow>>();
     for (const item of json.data.optionsChain) {
       const optType = item.option_type;
       const strike = Number(item.strike_price);
+      if (
+        (item.symbol?.includes('NIFTY50-INDEX') || (!optType && strike <= 0)) &&
+        typeof item.ltp === 'number' &&
+        item.ltp > 0
+      ) {
+        spotPrice = round2(item.ltp);
+        continue;
+      }
       if ((optType !== 'CE' && optType !== 'PE') || !Number.isFinite(strike) || strike <= 0) {
         continue;
       }
@@ -350,13 +365,100 @@ async function fetchFyersOptionChain(): Promise<{
         ? round2(json.data.indiavixData.ltp)
         : null;
 
-    return { rows: rows.length > 0 ? rows : null, vix: fyersVix };
+    return { rows: rows.length > 0 ? rows : null, vix: fyersVix, spotPrice };
   } catch (err) {
     return {
       rows: null,
       vix: null,
+      spotPrice: null,
       error: err instanceof Error ? err.message : 'Fyers option chain error',
     };
+  }
+}
+
+async function fetchFyersIntradayBars(
+  accessToken: string,
+  nowIst: IstParts,
+  isIntradayLive: boolean
+): Promise<{
+  warmupBars: RawBarTuple[];
+  closedBars: RawBarTuple[];
+  runningBar: LiveNiftyPayload['runningBar'];
+  latestEpochMs: number | null;
+} | null> {
+  const clientId = getFyersClientId();
+  if (!clientId || !accessToken) return null;
+  try {
+    const fromDate = new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10);
+    const toDate = nowIst.dateStr;
+    const url = `https://api-t1.fyers.in/data/history?symbol=NSE:NIFTY50-INDEX&resolution=1&date_format=1&range_from=${fromDate}&range_to=${toDate}&cont_flag=1`;
+    const resp = await fyersFetch(url, {
+      headers: {
+        Authorization: `${clientId}:${accessToken}`,
+        Accept: 'application/json',
+      },
+      timeoutMs: 6000,
+    });
+    if (!resp.ok) return null;
+    const json = resp.json() as {
+      s?: string;
+      candles?: Array<[number, number, number, number, number, number]>;
+    };
+    if (json.s !== 'ok' || !Array.isArray(json.candles) || json.candles.length === 0) {
+      return null;
+    }
+
+    const prevBars: RawBarTuple[] = [];
+    const todayClosedMap = new Map<string, RawBarTuple>();
+    let runningBar: LiveNiftyPayload['runningBar'] = null;
+    let latestEpochMs: number | null = null;
+
+    for (const c of json.candles) {
+      const [tsSec, o, h, l, cl, vol] = c;
+      if (!Number.isFinite(tsSec) || !Number.isFinite(cl) || cl <= 0) continue;
+      const ms = tsSec * 1000;
+      if (latestEpochMs === null || ms > latestEpochMs) latestEpochMs = ms;
+      const barIst = getIstParts(new Date(ms));
+      const tuple: RawBarTuple = [
+        barIst.hhmm,
+        round2(o),
+        round2(h),
+        round2(l),
+        round2(cl),
+        Math.round(vol ?? 0),
+      ];
+      if (barIst.dateStr < nowIst.dateStr) {
+        if (barIst.hhmm >= '09:15' && barIst.hhmm <= '15:29') {
+          prevBars.push(tuple);
+        }
+      } else if (barIst.dateStr === nowIst.dateStr) {
+        if (barIst.hhmm < '09:15' || barIst.hhmm > '15:29') continue;
+        if (isIntradayLive && barIst.hhmm >= nowIst.hhmm) {
+          runningBar = {
+            timeStr: barIst.hhmm,
+            open: tuple[1],
+            high: tuple[2],
+            low: tuple[3],
+            close: tuple[4],
+            tickTimeIst: nowIst.hhmmss,
+          };
+        } else {
+          todayClosedMap.set(barIst.hhmm, tuple);
+        }
+      }
+    }
+
+    const closedBars = Array.from(todayClosedMap.values()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    );
+    return {
+      warmupBars: prevBars.slice(-35),
+      closedBars,
+      runningBar,
+      latestEpochMs,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -450,13 +552,75 @@ async function fetchPublicNseOptionChain(): Promise<{
 
 let cachedPayload: { ts: number; data: LiveNiftyPayload } | null = null;
 
-async function fetchYahooLiveNifty(): Promise<LiveNiftyPayload> {
+async function fetchYahooLiveNifty(sessionFyersToken?: string): Promise<LiveNiftyPayload> {
   const nowMs = Date.now();
-  if (cachedPayload && nowMs - cachedPayload.ts < 4000) {
-    return cachedPayload.data;
+  // Only share the global cache for unauthenticated public polls; never share user-session Fyers data
+  if (!sessionFyersToken && cachedPayload && nowMs - cachedPayload.ts < 4000) {
+    const cachedAgeSec = Math.max(0, Math.round((nowMs - cachedPayload.data.quoteTimestampMs) / 1000));
+    return {
+      ...cachedPayload.data,
+      quoteAgeSec: cachedAgeSec,
+    };
   }
 
   const nowIst = getIstParts(new Date(nowMs));
+  const isIntradayLive =
+    nowIst.weekday >= 1 &&
+    nowIst.weekday <= 5 &&
+    nowIst.hhmm >= '09:15' &&
+    nowIst.hhmm <= '15:30';
+
+  // If authenticated with Fyers session token, prioritize Fyers live spot + candles + option chain
+  if (sessionFyersToken) {
+    const [fyersChain, fyersHistory, publicChain] = await Promise.all([
+      fetchFyersOptionChain(sessionFyersToken),
+      fetchFyersIntradayBars(sessionFyersToken, nowIst, isIntradayLive),
+      fetchPublicNseOptionChain(),
+    ]);
+    if (fyersChain.rows && fyersChain.rows.length > 0 && fyersHistory) {
+      const liveSpotPrice = round2(
+        fyersChain.spotPrice ??
+          fyersHistory.runningBar?.close ??
+          (fyersHistory.closedBars.length > 0
+            ? fyersHistory.closedBars[fyersHistory.closedBars.length - 1][4]
+            : 25900)
+      );
+      const remDays = getRemainingTradingDaysServer(nowIst, publicChain?.expiryDate);
+      const forwardBasis = solveForwardBasis(fyersChain.rows, liveSpotPrice);
+      const impliedIvPct = solveAtmImpliedIv(fyersChain.rows, liveSpotPrice, remDays, forwardBasis);
+      // Fresh Fyers live quote timestamp (use nowMs because Fyers v3 option chain returns real-time LTP)
+      const quoteTimestampMs = nowMs;
+      const quoteAgeSec = 0;
+      return {
+        ok: true,
+        source: 'Fyers Live Spot + Option Chain v3',
+        fetchedAtIst: nowIst.hhmmss,
+        todayDateIst: nowIst.dateStr,
+        liveSpotPrice,
+        forwardBasis,
+        indiaVix: fyersChain.vix,
+        impliedIvPct,
+        optionChainSource: 'FYERS_LIVE',
+        spotDataSource: 'FYERS_LIVE',
+        liveOptionChain: fyersChain.rows,
+        nseExpiryPrefix: publicChain?.expiryPrefix ?? null,
+        nseExpiryDate: publicChain?.expiryDate ?? null,
+        nseLotSize: publicChain?.lotSize ?? null,
+        quoteTimestampMs,
+        quoteAgeSec,
+        isStale: false,
+        lastTickIst: nowIst.hhmmss,
+        lastClosedBarTime:
+          fyersHistory.closedBars.length > 0
+            ? fyersHistory.closedBars[fyersHistory.closedBars.length - 1][0]
+            : null,
+        warmupBars: fyersHistory.warmupBars,
+        closedBars: fyersHistory.closedBars,
+        runningBar: fyersHistory.runningBar,
+      };
+    }
+  }
+
   const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=5d';
   const [resp, yahooVix, fyersChain, publicChain] = await Promise.all([
     fetch(url, {
@@ -467,7 +631,7 @@ async function fetchYahooLiveNifty(): Promise<LiveNiftyPayload> {
       signal: AbortSignal.timeout(7000),
     }),
     fetchYahooIndiaVix(),
-    fetchFyersOptionChain(),
+    fetchFyersOptionChain(sessionFyersToken),
     fetchPublicNseOptionChain(),
   ]);
 
@@ -509,12 +673,6 @@ async function fetchYahooLiveNifty(): Promise<LiveNiftyPayload> {
   const prevBars: RawBarTuple[] = [];
   const todayClosedMap = new Map<string, RawBarTuple>();
   let runningBar: LiveNiftyPayload['runningBar'] = null;
-
-  const isIntradayLive =
-    nowIst.weekday >= 1 &&
-    nowIst.weekday <= 5 &&
-    nowIst.minsOfDay >= 9 * 60 + 15 &&
-    nowIst.minsOfDay <= 15 * 60 + 30;
 
   for (let i = 0; i < timestamps.length; i++) {
     const o = opens[i];
@@ -606,6 +764,12 @@ async function fetchYahooLiveNifty(): Promise<LiveNiftyPayload> {
     }));
   }
 
+  const quoteTimestampMs = result.meta?.regularMarketTime
+    ? result.meta.regularMarketTime * 1000
+    : nowMs;
+  const quoteAgeSec = Math.max(0, Math.round((nowMs - quoteTimestampMs) / 1000));
+  const isStale = isIntradayLive && quoteAgeSec > 45;
+
   const payload: LiveNiftyPayload = {
     ok: true,
     source:
@@ -616,16 +780,24 @@ async function fetchYahooLiveNifty(): Promise<LiveNiftyPayload> {
         : 'NSE Nifty 50 Live (^NSEI 1-Min)',
     fetchedAtIst: nowIst.hhmmss,
     todayDateIst: nowIst.dateStr,
-    liveSpotPrice,
+    liveSpotPrice:
+      optionChainSource === 'FYERS_LIVE' && fyersChain.spotPrice
+        ? fyersChain.spotPrice
+        : liveSpotPrice,
     forwardBasis,
     indiaVix: fyersChain.vix ?? yahooVix,
     impliedIvPct,
     optionChainSource,
+    spotDataSource:
+      optionChainSource === 'FYERS_LIVE' && fyersChain.spotPrice ? 'FYERS_LIVE' : 'YAHOO_FALLBACK',
     liveOptionChain,
     nseExpiryPrefix: publicChain?.expiryPrefix ?? null,
     nseExpiryDate: publicChain?.expiryDate ?? null,
     nseLotSize: publicChain?.lotSize ?? null,
     ...(fyersChain.error ? { fyersError: fyersChain.error } : {}),
+    quoteTimestampMs,
+    quoteAgeSec,
+    isStale,
     lastTickIst: metaTimeIst,
     lastClosedBarTime: closedBars.length > 0 ? closedBars[closedBars.length - 1][0] : null,
     warmupBars,
@@ -633,7 +805,9 @@ async function fetchYahooLiveNifty(): Promise<LiveNiftyPayload> {
     runningBar,
   };
 
-  cachedPayload = { ts: nowMs, data: payload };
+  if (!sessionFyersToken && !isStale) {
+    cachedPayload = { ts: nowMs, data: payload };
+  }
   return payload;
 }
 
@@ -998,23 +1172,34 @@ async function startServer() {
     }
   });
 
-  app.get('/api/live-nifty', async (_req: Request, res: Response) => {
+  app.get('/api/live-nifty', async (req: Request, res: Response) => {
     try {
-      const payload = await fetchYahooLiveNifty();
+      const sessionId =
+        typeof req.cookies?.[FYERS_SESSION_COOKIE] === 'string'
+          ? req.cookies[FYERS_SESSION_COOKIE]
+          : undefined;
+      const active = getActiveAccessToken(sessionId);
+      const payload = await fetchYahooLiveNifty(active?.token);
+      res.setHeader('Cache-Control', 'no-store');
       res.json(payload);
     } catch (err) {
-      const nowIst = getIstParts();
+      const nowMs = Date.now();
+      const nowIst = getIstParts(new Date(nowMs));
       const message = err instanceof Error ? err.message : 'Unable to fetch live Nifty 50 feed';
       res.status(502).json({
         ok: false,
-        source: 'NSE Nifty 50 Live (^NSEI 1-Min)',
+        source: 'NSE Nifty 50 Live',
         fetchedAtIst: nowIst.hhmmss,
         todayDateIst: nowIst.dateStr,
         liveSpotPrice: 0,
         indiaVix: null,
         impliedIvPct: null,
         optionChainSource: 'ESTIMATED_BS',
+        spotDataSource: 'YAHOO_FALLBACK',
         liveOptionChain: null,
+        quoteTimestampMs: 0,
+        quoteAgeSec: 999,
+        isStale: true,
         lastTickIst: nowIst.hhmmss,
         lastClosedBarTime: null,
         warmupBars: [],
@@ -1043,10 +1228,9 @@ async function startServer() {
         enableLastLotTsl,
         maxTradesPerDay,
       };
-      const { days1m, days5m } = await fetchOneYearHistoricalDatasets();
-      const summary1m = runOneYearBacktest(days1m, btParams);
+      const days5m = await fetchOneYearHistoricalDays();
       const summary5m = runOneYearBacktest(days5m, btParams);
-      res.json({ ok: true, summary1m, summary5m, summary: summary1m });
+      res.json({ ok: true, summary5m, summary: summary5m });
     } catch (err) {
       res.status(502).json({
         ok: false,
