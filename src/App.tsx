@@ -41,6 +41,13 @@ import { PythonSourcePanel } from './components/PythonSourcePanel';
 import { StrategyGuidePanel } from './components/StrategyGuidePanel';
 import { MomentumPanel } from './components/MomentumPanel';
 import { CopySymbolButton } from './components/CopySymbolButton';
+import {
+  FyersConnectButton,
+  FyersConnectionStatus,
+  FyersOrderLogItem,
+  FyersOrderPreferences,
+  FyersSyncPanel,
+} from './components/FyersConnectButton';
 import { playCue, playStrategyAlertSound } from './utils/soundAlerts';
 import type { RecentBacktestDayDto } from './components/LastFiveDaysPanel';
 import {
@@ -117,6 +124,7 @@ export default function App() {
     let savedMaxRiskPts = 15;
     let savedLots = 3;
     let savedLotSize = 65;
+    let savedMaxTradesPerDay = 2;
     if (typeof window !== 'undefined') {
       try {
         const rawSl = window.localStorage.getItem('nifty916-sl-risk-pts-v1');
@@ -135,6 +143,15 @@ export default function App() {
           savedLotSize = parsedLotSize;
           hasSavedManualLotSizeRef.current = true;
         }
+        const rawMaxTrades = window.localStorage.getItem('nifty916-max-trades-v1');
+        const parsedMaxTrades = rawMaxTrades !== null ? Number(rawMaxTrades) : NaN;
+        if (
+          Number.isInteger(parsedMaxTrades) &&
+          parsedMaxTrades >= 0 &&
+          parsedMaxTrades <= 20
+        ) {
+          savedMaxTradesPerDay = parsedMaxTrades;
+        }
       } catch {
         // ignore storage errors
       }
@@ -146,17 +163,187 @@ export default function App() {
       maxRiskPts: savedMaxRiskPts,
       enable2xFlip: false,
       enableLastLotTsl: true,
-      maxTradesPerDay: 2,
+      maxTradesPerDay: savedMaxTradesPerDay,
       customCeStrike: null,
       customPeStrike: null,
       customSlByTrade: {},
     };
   });
 
+  const [fyersStatus, setFyersStatus] = useState<FyersConnectionStatus>({
+    connected: false,
+    configured: false,
+    staticIpProxyConfigured: false,
+    tokenSource: null,
+    profile: null,
+  });
+  const [fyersPrefs, setFyersPrefs] = useState<FyersOrderPreferences>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('nifty916-fyers-prefs-v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<FyersOrderPreferences>;
+          return {
+            // Always default auto-order push to OFF on fresh page load for live trading safety
+            autoOrderEnabled: false,
+            productType: parsed.productType === 'MARGIN' ? 'MARGIN' : 'INTRADAY',
+            orderType: parsed.orderType === 1 ? 1 : 2,
+          };
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return {
+      autoOrderEnabled: false,
+      productType: 'INTRADAY',
+      orderType: 2,
+    };
+  });
+  const [fyersOrderLog, setFyersOrderLog] = useState<FyersOrderLogItem[]>([]);
+  const [fyersConnecting, setFyersConnecting] = useState(false);
+  const [fyersAuthError, setFyersAuthError] = useState<string | null>(null);
+  const fyersPopupRef = useRef<Window | null>(null);
+  const fyersPollTimerRef = useRef<number | null>(null);
+  const fyersPushedRef = useRef<{ date: string; keys: Set<string>; placedEntries: Set<string> }>({
+    date: '',
+    keys: new Set(),
+    placedEntries: new Set(),
+  });
+
   const [lotsDraft, setLotsDraft] = useState<string>(() => String(params.lots));
   const [lotSizeDraft, setLotSizeDraft] = useState<string>(() => String(params.lotSize));
   const [slDraft, setSlDraft] = useState<string>(() => String(params.maxRiskPts));
   const [activeSlDraft, setActiveSlDraft] = useState<string>('');
+
+  const clearFyersPopupTimer = React.useCallback(() => {
+    if (fyersPollTimerRef.current !== null) {
+      window.clearInterval(fyersPollTimerRef.current);
+      fyersPollTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshFyersStatus = React.useCallback(async () => {
+    try {
+      const resp = await fetch('/api/fyers/status', { credentials: 'include' });
+      if (!resp.ok) return;
+      const json = (await resp.json()) as Partial<FyersConnectionStatus> & { ok?: boolean };
+      if (json.ok) {
+        setFyersStatus({
+          connected: Boolean(json.connected),
+          configured: Boolean(json.configured),
+          staticIpProxyConfigured: Boolean(json.staticIpProxyConfigured),
+          tokenSource: json.tokenSource ?? null,
+          profile: json.profile ?? null,
+        });
+      }
+    } catch {
+      // ignore offline status check
+    }
+  }, []);
+
+  const handleFyersConnect = React.useCallback(async () => {
+    setFyersAuthError(null);
+    setFyersConnecting(true);
+    try {
+      const resp = await fetch('/api/fyers/auth/url', { credentials: 'include' });
+      const json = (await resp.json()) as { ok?: boolean; url?: string; error?: string };
+      if (!resp.ok || !json.ok || !json.url) {
+        setFyersConnecting(false);
+        setFyersAuthError(
+          json.error ||
+            'Fyers API credentials are not configured yet. Add FYERS_CLIENT_ID and FYERS_SECRET_ID in Settings > Secrets.'
+        );
+        return;
+      }
+
+      const width = 560;
+      const height = 700;
+      const left = Math.max(0, window.screenX + (window.outerWidth - width) / 2);
+      const top = Math.max(0, window.screenY + (window.outerHeight - height) / 2);
+      const popup = window.open(
+        json.url,
+        'fyers_oauth_popup',
+        `width=${width},height=${height},left=${left},top=${top},scrollbars=yes,resizable=yes`
+      );
+
+      if (!popup) {
+        setFyersConnecting(false);
+        setFyersAuthError('Popup was blocked by your browser. Allow popups for this site and retry.');
+        return;
+      }
+
+      fyersPopupRef.current = popup;
+      clearFyersPopupTimer();
+      fyersPollTimerRef.current = window.setInterval(() => {
+        if (!fyersPopupRef.current || fyersPopupRef.current.closed) {
+          clearFyersPopupTimer();
+          fyersPopupRef.current = null;
+          setFyersConnecting(false);
+          void refreshFyersStatus();
+        }
+      }, 600);
+    } catch {
+      setFyersConnecting(false);
+      setFyersAuthError('Failed to start Fyers login flow.');
+    }
+  }, [clearFyersPopupTimer, refreshFyersStatus]);
+
+  const handleFocusFyersPanel = React.useCallback(() => {
+    setActiveTab('terminal');
+    window.setTimeout(() => {
+      document.getElementById('fyers-sync-panel')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 60);
+  }, []);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (fyersPopupRef.current && event.source !== fyersPopupRef.current) return;
+      const data = event.data as { type?: string; error?: string } | null;
+      if (!data || typeof data.type !== 'string') return;
+
+      if (data.type === 'OAUTH_AUTH_SUCCESS') {
+        clearFyersPopupTimer();
+        fyersPopupRef.current = null;
+        setFyersConnecting(false);
+        setFyersAuthError(null);
+        void refreshFyersStatus();
+      } else if (data.type === 'OAUTH_AUTH_ERROR') {
+        clearFyersPopupTimer();
+        fyersPopupRef.current = null;
+        setFyersConnecting(false);
+        setFyersAuthError(data.error || 'Fyers login did not complete.');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      clearFyersPopupTimer();
+    };
+  }, [clearFyersPopupTimer, refreshFyersStatus]);
+
+  useEffect(() => {
+    void refreshFyersStatus();
+  }, [refreshFyersStatus]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'nifty916-fyers-prefs-v1',
+        JSON.stringify({
+          productType: fyersPrefs.productType,
+          orderType: fyersPrefs.orderType,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [fyersPrefs.productType, fyersPrefs.orderType]);
 
   useEffect(() => {
     setLotsDraft(String(params.lots));
@@ -179,6 +366,15 @@ export default function App() {
       // ignore storage errors
     }
   }, [params.maxRiskPts]);
+
+  useEffect(() => {
+    const maxT = params.maxTradesPerDay ?? 2;
+    try {
+      window.localStorage.setItem('nifty916-max-trades-v1', String(maxT));
+    } catch {
+      // ignore storage errors
+    }
+  }, [params.maxTradesPerDay]);
 
   type MinuteQuoteMap = Record<string, Record<number, { ceLtp: number; peLtp: number }>>;
   const [recordedQuotesByDate, setRecordedQuotesByDate] = useState<Record<string, MinuteQuoteMap>>(() => {
@@ -795,6 +991,218 @@ export default function App() {
     }
   }, [isUsingLiveBars, liveFeed, snapshot.alerts]);
 
+  // Push live 5-minute position entries & matching exits to Fyers when authenticated and Auto-Order is armed ON
+  useEffect(() => {
+    if (!isUsingLiveBars || !liveFeed) return;
+    const today = liveFeed.todayDateIst;
+    const maxT = params.maxTradesPerDay ?? 2;
+
+    const persistPushed = () => {
+      try {
+        window.localStorage.setItem(
+          'nifty916-fyers-pushed-v1',
+          JSON.stringify({
+            date: today,
+            keys: Array.from(fyersPushedRef.current.keys),
+            placedEntries: Array.from(fyersPushedRef.current.placedEntries),
+          })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    // First hydration for today: load persisted idempotency keys & seed existing state so historical signals never fire retroactively
+    if (fyersPushedRef.current.date !== today) {
+      const keys = new Set<string>();
+      const placedEntries = new Set<string>();
+      try {
+        const raw = window.localStorage.getItem('nifty916-fyers-pushed-v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            date?: string;
+            keys?: string[];
+            placedEntries?: string[];
+          };
+          if (parsed.date === today) {
+            if (Array.isArray(parsed.keys)) {
+              for (const k of parsed.keys) keys.add(k);
+            }
+            if (Array.isArray(parsed.placedEntries)) {
+              for (const e of parsed.placedEntries) placedEntries.add(e);
+            }
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (snapshot.activePosition) {
+        const ap = snapshot.activePosition;
+        keys.add(`entry:${today}:${ap.tradeId}:${ap.symbol}:${ap.entryTime}`);
+      }
+      for (const t of snapshot.closedTrades) {
+        keys.add(`exit:${today}:${t.tradeId}:${t.symbol}:${t.exitTime}:${t.qty}`);
+      }
+      fyersPushedRef.current = { date: today, keys, placedEntries };
+      persistPushed();
+      return;
+    }
+
+    const pushOrder = async (payload: {
+      clientOrderKey: string;
+      action: 'BUY' | 'SELL';
+      symbol: string;
+      qty: number;
+      limitPrice: number;
+      entryRefKey?: string;
+    }) => {
+      const timeStr = new Date().toLocaleTimeString('en-IN', {
+        hour12: false,
+        timeZone: 'Asia/Kolkata',
+      });
+      try {
+        const resp = await fetch('/api/fyers/order', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbol: payload.symbol,
+            side: payload.action === 'BUY' ? 1 : -1,
+            qty: payload.qty,
+            productType: fyersPrefs.productType,
+            orderType: fyersPrefs.orderType,
+            limitPrice: fyersPrefs.orderType === 1 ? payload.limitPrice : 0,
+            clientOrderKey: payload.clientOrderKey,
+          }),
+        });
+        const json = (await resp.json()) as {
+          ok?: boolean;
+          orderId?: string;
+          message?: string;
+          error?: string;
+        };
+        if (resp.ok && json.ok) {
+          if (payload.action === 'BUY' && payload.entryRefKey) {
+            fyersPushedRef.current.placedEntries.add(payload.entryRefKey);
+            persistPushed();
+          }
+          setFyersOrderLog((prev) => [
+            {
+              id: payload.clientOrderKey,
+              timeStr,
+              action: payload.action,
+              symbol: payload.symbol,
+              qty: payload.qty,
+              status: 'PLACED',
+              orderId: json.orderId,
+              message: json.message || 'Sent to Fyers terminal.',
+            },
+            ...prev,
+          ]);
+        } else {
+          setFyersOrderLog((prev) => [
+            {
+              id: payload.clientOrderKey,
+              timeStr,
+              action: payload.action,
+              symbol: payload.symbol,
+              qty: payload.qty,
+              status: 'ERROR',
+              message: json.error || json.message || 'Fyers order rejected.',
+            },
+            ...prev,
+          ]);
+        }
+      } catch {
+        setFyersOrderLog((prev) => [
+          {
+            id: payload.clientOrderKey,
+            timeStr,
+            action: payload.action,
+            symbol: payload.symbol,
+            qty: payload.qty,
+            status: 'ERROR',
+            message: 'Network error dispatching order to Fyers.',
+          },
+          ...prev,
+        ]);
+      }
+    };
+
+    const isLiveArmed =
+      fyersStatus.connected && fyersPrefs.autoOrderEnabled && marketState.status === 'LIVE';
+
+    // 1) Check new Entry
+    const ap = snapshot.activePosition;
+    if (ap && (maxT === 0 || ap.tradeId <= maxT)) {
+      const entryKey = `entry:${today}:${ap.tradeId}:${ap.symbol}:${ap.entryTime}`;
+      if (!fyersPushedRef.current.keys.has(entryKey)) {
+        fyersPushedRef.current.keys.add(entryKey);
+        persistPushed();
+        if (isLiveArmed) {
+          void pushOrder({
+            clientOrderKey: entryKey,
+            action: 'BUY',
+            symbol: ap.symbol,
+            qty: ap.lots * ap.lotSize,
+            limitPrice: ap.entryPrice,
+            entryRefKey: entryKey,
+          });
+        }
+      }
+    }
+
+    // 2) Check new Exits (partial T1, T2, SL, TSL, RB Break, Liquidity Sweep Flip, EOD)
+    for (const t of snapshot.closedTrades) {
+      if (maxT > 0 && t.tradeId > maxT) continue;
+      const exitKey = `exit:${today}:${t.tradeId}:${t.symbol}:${t.exitTime}:${t.qty}`;
+      if (!fyersPushedRef.current.keys.has(exitKey)) {
+        fyersPushedRef.current.keys.add(exitKey);
+        persistPushed();
+        if (isLiveArmed) {
+          const entryRefKey = `entry:${today}:${t.tradeId}:${t.symbol}:${t.entryTime}`;
+          if (fyersPushedRef.current.placedEntries.has(entryRefKey)) {
+            void pushOrder({
+              clientOrderKey: exitKey,
+              action: 'SELL',
+              symbol: t.symbol,
+              qty: t.qty,
+              limitPrice: t.exitPrice,
+            });
+          } else {
+            const timeStr = new Date().toLocaleTimeString('en-IN', {
+              hour12: false,
+              timeZone: 'Asia/Kolkata',
+            });
+            setFyersOrderLog((prev) => [
+              {
+                id: exitKey,
+                timeStr,
+                action: 'SKIPPED',
+                symbol: t.symbol,
+                qty: t.qty,
+                status: 'SKIPPED',
+                message: 'Skipped exit — opening BUY was not placed by auto-order.',
+              },
+              ...prev,
+            ]);
+          }
+        }
+      }
+    }
+  }, [
+    isUsingLiveBars,
+    liveFeed,
+    snapshot.activePosition,
+    snapshot.closedTrades,
+    params.maxTradesPerDay,
+    fyersStatus.connected,
+    fyersPrefs.autoOrderEnabled,
+    fyersPrefs.productType,
+    fyersPrefs.orderType,
+    marketState.status,
+  ]);
+
   useEffect(() => {
     if (!isPlaying) return;
     if (stepIndex >= maxSteps) {
@@ -993,7 +1401,7 @@ export default function App() {
             }}
             className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display whitespace-nowrap shrink-0"
           >
-            Nifty 9:16 Scanner
+            Nifty 9:16<span className="hidden sm:inline"> Scanner</span>
           </a>
 
           {/* Zone 2 (Desktop): Concise single-line navigation links */}
@@ -1055,15 +1463,22 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: 1 primary action */}
-          <div className="shrink-0">
+          {/* Zone 3: Minimal mobile-friendly Fyers Connect button & Python Download */}
+          <div className="shrink-0 flex items-center gap-1.5 sm:gap-2">
+            <FyersConnectButton
+              status={fyersStatus}
+              connecting={fyersConnecting}
+              onConnect={() => void handleFyersConnect()}
+              onFocusPanel={handleFocusFyersPanel}
+            />
             <button
               type="button"
               onClick={handleDownloadPython}
-              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 min-h-[36px] sm:min-h-0"
+              aria-label="Download Python scanner script"
+              title="Download Python scanner script"
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 min-h-[34px] sm:min-h-0"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="sm:hidden">Python .py</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">Download Python</span>
             </button>
           </div>
@@ -1156,6 +1571,20 @@ export default function App() {
             </button>
           </div>
         </section>
+
+        {/* Main-Screen Fyers Play/Pause Auto-Order & Order Sync Details */}
+        <FyersSyncPanel
+          status={fyersStatus}
+          onStatusChange={setFyersStatus}
+          prefs={fyersPrefs}
+          onPrefsChange={setFyersPrefs}
+          orderLog={fyersOrderLog}
+          marketIsLive={marketState.status === 'LIVE'}
+          authError={fyersAuthError}
+          onClearAuthError={() => setFyersAuthError(null)}
+          onRetryConnect={() => void handleFyersConnect()}
+          connecting={fyersConnecting}
+        />
 
         {/* When Live Market tab is selected while NSE has no intraday bars yet (weekend / pre-open) */}
         {marketTab === 'live' && marketState.status !== 'LIVE' && !hasLiveTodayBars && (

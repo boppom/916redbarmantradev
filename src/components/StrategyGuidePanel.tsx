@@ -347,7 +347,7 @@ export const StrategyGuidePanel: React.FC<StrategyGuidePanelProps> = ({
                 <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_SECRET_ID</code>: Private App Secret used to sign the SHA-256 auth exchange.
               </li>
               <li>
-                <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_REDIRECT_URI</code>: Your deployed callback URL (e.g., <span className="font-mono">https://your-app.vercel.app/api/fyers/callback</span>).
+                <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_REDIRECT_URI</code>: Your deployed callback URL (e.g., <span className="font-mono">https://your-app.vercel.app/auth/callback</span>).
               </li>
               <li>
                 <code className="font-mono text-amber-700 dark:text-amber-300">FYERS_ACCESS_TOKEN</code>: Daily OAuth session token generated after login (expires every morning per SEBI rules).
